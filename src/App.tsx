@@ -17,9 +17,11 @@ import {
   FolderOpen, 
   GitBranch,
   ShieldCheck,
+  ShieldAlert,
   Cpu,
   BookOpen,
-  Settings
+  Settings,
+  Key
 } from 'lucide-react';
 
 import { Project, BrandIntelligence, Product, AppState, ProductType } from './types';
@@ -29,6 +31,13 @@ import { BrandIntelligencePanel } from './components/BrandIntelligencePanel';
 import { ProductGenerator } from './components/ProductGenerator';
 import { ProductFamilyGenerator } from './components/ProductFamilyGenerator';
 import { ProductLibrary } from './components/ProductLibrary';
+import { AlcoLicenseModal } from './components/AlcoLicenseModal';
+import { 
+  getDeviceId, 
+  loadPersistentLicense, 
+  verifyLicenseCode, 
+  LicensePayload 
+} from './lib/alcoLicense';
 
 // ============================================================
 // CALMING RATE-LIMIT SENSOR & DELAY SYSTEM
@@ -133,6 +142,11 @@ export default function App() {
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [hasApiKey, setHasApiKey] = useState(false);
 
+  // ALCO APP STANDARD v2.2 License States
+  const [deviceId, setDeviceId] = useState('');
+  const [activeLicense, setActiveLicense] = useState<LicensePayload | null>(null);
+  const [showLicenseModal, setShowLicenseModal] = useState(false);
+
   // Operational state
   const [appState, setAppState] = useState<AppState>({
     theme: 'light',
@@ -183,6 +197,28 @@ export default function App() {
     }
     const savedApiKey = localStorage.getItem('alco_forge_gemini_api_key') || localStorage.getItem('alco_gemini_api_key');
     setHasApiKey(Boolean(savedApiKey?.trim()));
+
+    // Initialize ALCO Device ID & Persistent License Verification
+    const initLicense = async () => {
+      try {
+        const id = await getDeviceId();
+        setDeviceId(id);
+        const storedCode = await loadPersistentLicense();
+        if (storedCode) {
+          const verification = await verifyLicenseCode(storedCode, id);
+          if (verification.valid && verification.payload) {
+            setActiveLicense(verification.payload);
+            console.log('[ALCO License] Valid license activated:', verification.payload.plan);
+          } else {
+            console.warn('[ALCO License] Stored license invalid or expired:', verification.error);
+          }
+        }
+      } catch (err) {
+        console.error('[ALCO License] Error initializing license subsystem:', err);
+      }
+    };
+    initLicense();
+
     setIsHydrated(true);
   }, []);
 
@@ -491,7 +527,28 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-3">
+            {/* ALCO License Status Badge */}
+            {activeLicense ? (
+              <button
+                onClick={() => setShowLicenseModal(true)}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[var(--success)]/40 bg-[var(--success)]/10 text-[var(--success)] text-[10px] font-bold hover:bg-[var(--success)]/20 transition-all cursor-pointer"
+                title="Lisensi ALCO Aktif - Klik untuk melihat detail lisensi"
+              >
+                <ShieldCheck className="w-3.5 h-3.5 text-[var(--success)]" />
+                <span className="uppercase tracking-wider">LISENSI {activeLicense.plan}</span>
+              </button>
+            ) : (
+              <button
+                onClick={() => setShowLicenseModal(true)}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[var(--gold)]/40 bg-[var(--gold)]/10 text-[var(--text)] text-[10px] font-bold hover:bg-[var(--gold)]/20 transition-all cursor-pointer"
+                title="Aplikasi Belum Teraktivasi - Klik untuk aktivasi atau buat Request Code v2"
+              >
+                <Key className="w-3.5 h-3.5 text-[var(--gold)]" />
+                <span className="text-[var(--gold)] uppercase tracking-wider">AKTIVASI LISENSI</span>
+              </button>
+            )}
+
             {/* Quick connection state indicators */}
             <div className="hidden sm:flex items-center gap-1.5 text-xs font-semibold text-[var(--text2)] bg-[var(--surface2)] px-3 py-1.5 rounded-xl border border-[var(--border)]">
               <ShieldCheck className="w-4 h-4 text-[var(--success)]" />
@@ -675,6 +732,16 @@ export default function App() {
       <footer className="border-t border-[var(--border)] bg-[var(--surface2)] shrink-0 py-6 mt-16 text-center text-xs text-[var(--text3)]">
         <p>© 2026 Aladzan Corpora Synergistic Node Network. All Sovereign Assets Protected.</p>
       </footer>
+
+      {/* ALCO APP STANDARD v2.2 License Management Modal */}
+      <AlcoLicenseModal
+        isOpen={showLicenseModal}
+        onClose={() => setShowLicenseModal(false)}
+        deviceId={deviceId}
+        activeLicense={activeLicense}
+        onLicenseUpdated={(lic) => setActiveLicense(lic)}
+        showNotification={showNotification}
+      />
 
     </div>
   );
