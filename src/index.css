@@ -2,70 +2,113 @@
 @plugin "@tailwindcss/typography";
 
 @theme {
-  --font-display: 'DM Serif Display', Georgia, serif;
-  --font-body: 'DM Sans', system-ui, sans-serif;
+  --font-display: 'Montserrat', system-ui, sans-serif;
+  --font-body: 'Inter', system-ui, -apple-system, sans-serif;
   
-  --color-bg: #F8F6F2;
+  --color-alco-blue: #2563EB;
+  --color-alco-blue-hover: #1D4ED8;
+  --color-alco-gold: #D4A017;
+  --color-product-accent: #F59E0B;
+  
+  --color-bg: #F8FAFC;
   --color-surface: #FFFFFF;
-  --color-surface2: #F2EFE9;
-  --color-surface3: #E8E3DA;
-  --color-accent: #C4A882;
-  --color-accent2: #9B7E5A;
-  --color-accent3: #F5EDE0;
-  --color-gold: #B8965A;
-  --color-success: #5A8A6A;
-  --color-error: #A05050;
+  --color-surface2: #F1F5F9;
+  --color-surface3: #E2E8F0;
+  --color-accent: #2563EB;
+  --color-accent2: #1D4ED8;
+  --color-accent3: #EFF6FF;
+  --color-gold: #D4A017;
+  --color-success: #10B981;
+  --color-warning: #F59E0B;
+  --color-error: #EF4444;
   
-  --radius-xl: 14px;
-  --radius-2xl: 20px;
-  --radius-3xl: 28px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
+  --radius-3xl: 24px;
 }
 
 :root {
-  --bg: #F8F6F2;
+  --bg: #F8FAFC;
   --surface: #FFFFFF;
-  --surface2: #F2EFE9;
-  --surface3: #E8E3DA;
-  --border: rgba(0,0,0,0.08);
-  --border2: rgba(0,0,0,0.14);
-  --text: #1A1714;
-  --text2: #4A4540;
-  --text3: #8A837A;
-  --accent: #C4A882;
-  --accent2: #9B7E5A;
-  --accent3: #F5EDE0;
-  --gold: #B8965A;
-  --success: #5A8A6A;
-  --error: #A05050;
-  --shadow: 0 2px 20px rgba(0,0,0,0.06);
-  --shadow2: 0 8px 40px rgba(0,0,0,0.1);
+  --surface2: #F1F5F9;
+  --surface3: #E2E8F0;
+  --border: #E2E8F0;
+  --border2: #CBD5E1;
+  --text: #0F172A;
+  --text2: #334155;
+  --text3: #64748B;
+  
+  /* ALCO Global Identity */
+  --primary: #2563EB;
+  --primary-hover: #1D4ED8;
+  --primary-fg: #FFFFFF;
+  --accent: #2563EB;
+  --accent2: #1D4ED8;
+  --accent3: #EFF6FF;
+  --gold: #D4A017;
+  
+  /* ALCO Product Forge Accent */
+  --product-accent: #F59E0B;
+  --product-accent-hover: #D97706;
+  --product-accent-subtle: #FEF3C7;
+  
+  /* Semantic Colors */
+  --success: #10B981;
+  --warning: #F59E0B;
+  --error: #EF4444;
+  --info: #2563EB;
+  
+  --sidebar: #FFFFFF;
+  --sidebar-border: #E2E8F0;
+  
+  --shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.07), 0 1px 2px -1px rgba(0, 0, 0, 0.05);
+  --shadow2: 0 4px 6px -1px rgba(0, 0, 0, 0.08), 0 2px 4px -2px rgba(0, 0, 0, 0.05);
 }
 
 [data-theme="dark"] {
-  --bg: #131110;
-  --surface: #1E1C1A;
-  --surface2: #252220;
-  --surface3: #2E2B28;
-  --border: rgba(255,255,255,0.07);
-  --border2: rgba(255,255,255,0.12);
-  --text: #F0EDE8;
-  --text2: #B8B0A8;
-  --text3: #706860;
-  --accent: #C4A882;
-  --accent2: #DDB882;
-  --accent3: #2A2318;
-  --gold: #C4A060;
-  --success: #6AAA7A;
-  --error: #C07070;
-  --shadow: 0 2px 20px rgba(0,0,0,0.3);
-  --shadow2: 0 8px 40px rgba(0,0,0,0.4);
+  --bg: #0B0F17;
+  --surface: #0F172A;
+  --surface2: #1E293B;
+  --surface3: #334155;
+  --border: #334155;
+  --border2: #475569;
+  --text: #F8FAFC;
+  --text2: #CBD5E1;
+  --text3: #94A3B8;
+  
+  /* ALCO Global Identity */
+  --primary: #2563EB;
+  --primary-hover: #3B82F6;
+  --primary-fg: #FFFFFF;
+  --accent: #2563EB;
+  --accent2: #3B82F6;
+  --accent3: #1E293B;
+  --gold: #D4A017;
+  
+  /* ALCO Product Forge Accent */
+  --product-accent: #F59E0B;
+  --product-accent-hover: #FBBF24;
+  --product-accent-subtle: rgba(245, 158, 11, 0.15);
+  
+  /* Semantic Colors */
+  --success: #10B981;
+  --warning: #F59E0B;
+  --error: #EF4444;
+  --info: #2563EB;
+  
+  --sidebar: #0F172A;
+  --sidebar-border: #334155;
+  
+  --shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.4);
+  --shadow2: 0 4px 6px -1px rgba(0, 0, 0, 0.5);
 }
 
 body {
   font-family: var(--font-body);
   background: var(--bg);
   color: var(--text);
-  transition: background 0.3s, color 0.3s;
+  transition: background 0.2s ease, color 0.2s ease;
+  -webkit-font-smoothing: antialiased;
 }
 
 @layer utilities {

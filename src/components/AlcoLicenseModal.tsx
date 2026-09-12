@@ -199,7 +199,7 @@ export const AlcoLicenseModal: React.FC<AlcoLicenseModalProps> = ({
             onClick={() => setActiveTab('status')}
             className={`px-4 py-2.5 text-xs font-bold border-b-2 transition-all ${
               activeTab === 'status'
-                ? 'border-[var(--accent)] text-[var(--accent)]'
+                ? 'border-[#2563EB] text-[#2563EB]'
                 : 'border-transparent text-[var(--text3)] hover:text-[var(--text2)]'
             }`}
           >
@@ -209,7 +209,7 @@ export const AlcoLicenseModal: React.FC<AlcoLicenseModalProps> = ({
             onClick={() => setActiveTab('request')}
             className={`px-4 py-2.5 text-xs font-bold border-b-2 transition-all ${
               activeTab === 'request'
-                ? 'border-[var(--accent)] text-[var(--accent)]'
+                ? 'border-[#2563EB] text-[#2563EB]'
                 : 'border-transparent text-[var(--text3)] hover:text-[var(--text2)]'
             }`}
           >
@@ -219,7 +219,7 @@ export const AlcoLicenseModal: React.FC<AlcoLicenseModalProps> = ({
             onClick={() => setActiveTab('activate')}
             className={`px-4 py-2.5 text-xs font-bold border-b-2 transition-all ${
               activeTab === 'activate'
-                ? 'border-[var(--accent)] text-[var(--accent)]'
+                ? 'border-[#2563EB] text-[#2563EB]'
                 : 'border-transparent text-[var(--text3)] hover:text-[var(--text2)]'
             }`}
           >
@@ -310,7 +310,7 @@ export const AlcoLicenseModal: React.FC<AlcoLicenseModalProps> = ({
                 <div className="flex justify-center gap-3">
                   <button
                     onClick={() => setActiveTab('request')}
-                    className="px-4 py-2 bg-[var(--accent)] text-black rounded-xl text-xs font-bold hover:brightness-105 transition-all"
+                    className="px-4 py-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-white rounded-xl text-xs font-bold transition-all shadow-sm"
                   >
                     Buat Request Code
                   </button>
@@ -384,7 +384,7 @@ export const AlcoLicenseModal: React.FC<AlcoLicenseModalProps> = ({
 
               <button
                 type="submit"
-                className="w-full py-2.5 rounded-xl bg-[var(--accent)] hover:brightness-105 text-black font-bold text-xs transition-all flex items-center justify-center gap-1.5"
+                className="w-full py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-bold text-xs transition-all flex items-center justify-center gap-1.5 shadow-sm"
               >
                 <Key className="w-3.5 h-3.5" />
                 <span>Hasilkan Request Code v2</span>
@@ -458,7 +458,7 @@ export const AlcoLicenseModal: React.FC<AlcoLicenseModalProps> = ({
             <button
               onClick={handleActivateLicense}
               disabled={isVerifying || !licenseInput.trim()}
-              className="w-full py-2.5 rounded-xl bg-[var(--accent)] hover:brightness-105 disabled:opacity-50 text-black font-bold text-xs transition-all flex items-center justify-center gap-1.5"
+              className="w-full py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white font-bold text-xs transition-all flex items-center justify-center gap-1.5 shadow-sm"
             >
               {isVerifying ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
               <span>{isVerifying ? 'Memverifikasi Tanda Tangan...' : 'Verifikasi & Aktifkan Lisensi'}</span>

@@ -284,7 +284,7 @@ export const ProjectSelector: React.FC<ProjectSelectorProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={() => setIsCreating(true)}
-            className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[var(--text)] text-[var(--surface)] hover:opacity-90 rounded-xl transition-all"
+            className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#2563EB] text-white hover:bg-[#1D4ED8] rounded-xl transition-all shadow-sm"
           >
             <Plus className="w-3.5 h-3.5" />
             Project Baru
