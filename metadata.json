@@ -1,0 +1,8 @@
+{
+  "name": "Alco Product Forge v2",
+  "description": "AI-powered platform to create professional E-books and Courses with precision and style.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,96 @@
+@import "tailwindcss";
+@plugin "@tailwindcss/typography";
+@import url('https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&family=DM+Sans:opsz,wght@9..40,300;9..40,400;9..40,500;9..40,600&display=swap');
+
+@theme {
+  --font-display: 'DM Serif Display', Georgia, serif;
+  --font-body: 'DM Sans', system-ui, sans-serif;
+  
+  --color-bg: #F8F6F2;
+  --color-surface: #FFFFFF;
+  --color-surface2: #F2EFE9;
+  --color-surface3: #E8E3DA;
+  --color-accent: #C4A882;
+  --color-accent2: #9B7E5A;
+  --color-accent3: #F5EDE0;
+  --color-gold: #B8965A;
+  --color-success: #5A8A6A;
+  --color-error: #A05050;
+  
+  --radius-xl: 14px;
+  --radius-2xl: 20px;
+  --radius-3xl: 28px;
+}
+
+:root {
+  --bg: #F8F6F2;
+  --surface: #FFFFFF;
+  --surface2: #F2EFE9;
+  --surface3: #E8E3DA;
+  --border: rgba(0,0,0,0.08);
+  --border2: rgba(0,0,0,0.14);
+  --text: #1A1714;
+  --text2: #4A4540;
+  --text3: #8A837A;
+  --accent: #C4A882;
+  --accent2: #9B7E5A;
+  --accent3: #F5EDE0;
+  --gold: #B8965A;
+  --success: #5A8A6A;
+  --error: #A05050;
+  --shadow: 0 2px 20px rgba(0,0,0,0.06);
+  --shadow2: 0 8px 40px rgba(0,0,0,0.1);
+}
+
+[data-theme="dark"] {
+  --bg: #131110;
+  --surface: #1E1C1A;
+  --surface2: #252220;
+  --surface3: #2E2B28;
+  --border: rgba(255,255,255,0.07);
+  --border2: rgba(255,255,255,0.12);
+  --text: #F0EDE8;
+  --text2: #B8B0A8;
+  --text3: #706860;
+  --accent: #C4A882;
+  --accent2: #DDB882;
+  --accent3: #2A2318;
+  --gold: #C4A060;
+  --success: #6AAA7A;
+  --error: #C07070;
+  --shadow: 0 2px 20px rgba(0,0,0,0.3);
+  --shadow2: 0 8px 40px rgba(0,0,0,0.4);
+}
+
+body {
+  font-family: var(--font-body);
+  background: var(--bg);
+  color: var(--text);
+  transition: background 0.3s, color 0.3s;
+}
+
+@layer utilities {
+  .break-inside-avoid-page {
+    break-inside: avoid-page;
+    page-break-inside: avoid;
+  }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+}
+
+/* PDF Content Specifics */
+#pdf-content-container p {
+  orphans: 3;
+  widows: 3;
+}
+
+#pdf-content-container h1, 
+#pdf-content-container h2, 
+#pdf-content-container h3 {
+  break-after: avoid;
+  page-break-after: avoid;
+}

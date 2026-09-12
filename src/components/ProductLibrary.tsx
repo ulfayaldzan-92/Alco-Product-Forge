@@ -1,0 +1,370 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
+import { 
+  Folder, 
+  FileText, 
+  Trash2, 
+  Download, 
+  Copy, 
+  BookOpen, 
+  Layers, 
+  Check, 
+  Wand2, 
+  GraduationCap, 
+  Zap, 
+  Settings, 
+  Search, 
+  Calendar,
+  ChevronRight,
+  ExternalLink,
+  Tag,
+  Headphones,
+  Video
+} from 'lucide-react';
+import { Project, ProductType, Product } from '../types';
+import ReactMarkdown from 'react-markdown';
+import jsPDF from 'jspdf';
+
+interface ProductLibraryProps {
+  activeProject: Project;
+  products: Product[];
+  onDeleteProduct: (id: string) => void;
+  showNotification: (msg: string, type: 'success' | 'error' | 'info') => void;
+}
+
+const TYPE_ICONS: Record<ProductType, any> = {
+  'ebook': BookOpen,
+  'workbook': FileText,
+  'checklist': Check,
+  'sop': Layers,
+  'prompt-pack': Wand2,
+  'template-pack': Zap,
+  'mini-course': GraduationCap,
+  'lead-magnet': Settings
+};
+
+export const ProductLibrary: React.FC<ProductLibraryProps> = ({
+  activeProject,
+  products,
+  onDeleteProduct,
+  showNotification
+}) => {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterType, setFilterType] = useState<ProductType | 'all'>('all');
+  const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+  const [previewTab, setPreviewTab] = useState<'content' | 'marketing'>('content');
+
+  // Filter products by currently active project to keep data scoped!
+  const filteredProducts = products.filter(p => {
+    const isProjectMatch = p.projectId === activeProject.id;
+    const isTypeMatch = filterType === 'all' || p.type === filterType;
+    const isSearchMatch = p.title.toLowerCase().includes(searchQuery.toLowerCase()) || 
+                          p.content.toLowerCase().includes(searchQuery.toLowerCase());
+    return isProjectMatch && isTypeMatch && isSearchMatch;
+  });
+
+  const handleDownloadPDF = (product: Product) => {
+    try {
+      const pdf = new jsPDF('p', 'mm', 'a4');
+      const pdfWidth = pdf.internal.pageSize.getWidth();
+      const pdfHeight = pdf.internal.pageSize.getHeight();
+
+      // Simple elegant PDF Layout
+      pdf.setFillColor(248, 246, 242);
+      pdf.rect(0, 0, pdfWidth, pdfHeight, 'F');
+
+      pdf.setTextColor(26, 23, 20);
+      pdf.setFont('helvetica', 'bold');
+      pdf.setFontSize(26);
+      const splitTitle = pdf.splitTextToSize(product.title, pdfWidth * 0.82);
+      pdf.text(splitTitle, pdfWidth / 2, pdfHeight * 0.40, { align: 'center' });
+
+      pdf.setFont('helvetica', 'normal');
+      pdf.setFontSize(11);
+      pdf.setTextColor(112, 104, 96);
+      pdf.text(`Diproduksi secara instan oleh ALCO Product Forge`, pdfWidth / 2, pdfHeight * 0.85, { align: 'center' });
+
+      // Core content printing
+      const textLines = pdf.splitTextToSize(product.content, pdfWidth - 40);
+      let yPos = 25;
+
+      pdf.addPage();
+      pdf.setFillColor(252, 251, 249);
+      pdf.rect(0, 0, pdfWidth, pdfHeight, 'F');
+
+      for (let j = 0; j < textLines.length; j++) {
+        if (yPos > pdfHeight - 20) {
+          pdf.addPage();
+          pdf.setFillColor(252, 251, 249);
+          pdf.rect(0, 0, pdfWidth, pdfHeight, 'F');
+          yPos = 25;
+        }
+        const currentLine = textLines[j];
+        if (currentLine.startsWith('## ') || currentLine.startsWith('# ')) {
+          pdf.setFont('helvetica', 'bold');
+          pdf.setFontSize(15);
+          yPos += 5;
+          pdf.text(currentLine.replace(/#/g, '').trim(), 20, yPos);
+          yPos += 8;
+          pdf.setFont('helvetica', 'normal');
+          pdf.setFontSize(10.5);
+        } else {
+          pdf.text(currentLine, 20, yPos);
+          yPos += 5.5;
+        }
+      }
+
+      pdf.save(`ALCO_Archive_${product.type}_${Date.now()}.pdf`);
+      showNotification('PDF Berhasil Diunduh!', 'success');
+    } catch (e) {
+      console.error(e);
+      showNotification('Gagal mengunduh PDF arsip.', 'error');
+    }
+  };
+
+  const handleCopyMarkdown = (product: Product) => {
+    navigator.clipboard.writeText(product.content);
+    showNotification('Markdown Konten Tersalin!', 'success');
+  };
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+      
+      {/* Left Column: List Catalog & Filter Tree (4 Cols) */}
+      <div className="lg:col-span-4 bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-6 shadow-[var(--shadow)] space-y-6">
+        <div>
+          <h3 className="font-display text-lg font-bold text-[var(--text)] tracking-tight">Product Archive</h3>
+          <p className="text-xs text-[var(--text3)]">Daftar semua cetakan produk yang tersimpan di {activeProject.name}.</p>
+        </div>
+
+        {/* Filters */}
+        <div className="space-y-3">
+          <div className="relative">
+            <Search className="w-4 h-4 absolute left-3.5 top-3 text-[var(--text3)]" />
+            <input
+              type="text"
+              placeholder="Cari kata kunci..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="w-full bg-[var(--surface2)] text-[var(--text)] text-xs border border-[var(--border)] rounded-xl pl-9 pr-4 py-2.5 focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label className="text-[10px] font-bold uppercase tracking-widest text-[var(--accent)]">FILTER JENIS</label>
+            <select
+              value={filterType}
+              onChange={(e) => setFilterType(e.target.value as any)}
+              className="w-full bg-[var(--surface2)] text-[var(--text)] text-xs border border-[var(--border)] rounded-xl py-2 px-3 focus:outline-none focus:ring-1 focus:ring-[var(--accent)] cursor-pointer"
+            >
+              <option value="all">📁 Semua Jenis Produk</option>
+              {Object.keys(TYPE_ICONS).map((type) => (
+                <option key={type} value={type}>
+                  🏷️ {type.toUpperCase()}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {/* List Catalog Items */}
+        <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+          {filteredProducts.map((prod) => {
+            const IconComponent = TYPE_ICONS[prod.type] || FileText;
+            const isSelected = selectedProduct?.id === prod.id;
+            return (
+              <div
+                key={prod.id}
+                onClick={() => {
+                  setSelectedProduct(prod);
+                  setPreviewTab('content');
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    setSelectedProduct(prod);
+                    setPreviewTab('content');
+                  }
+                }}
+                role="button"
+                tabIndex={0}
+                className={`w-full p-4.5 rounded-xl border text-left flex items-start gap-3 transition-all relative cursor-pointer outline-none focus:ring-1 focus:ring-[var(--accent)] ${
+                  isSelected 
+                    ? 'bg-[var(--accent3)] border-[var(--accent)]' 
+                    : 'bg-[var(--surface2)] border-[var(--border)] hover:border-[var(--text3)]'
+                }`}
+              >
+                <div className={`p-2 rounded-lg ${isSelected ? 'bg-[var(--accent)] text-white' : 'bg-[var(--surface3)] text-[var(--text3)]'}`}>
+                  <IconComponent className="w-4.5 h-4.5" />
+                </div>
+                <div className="flex-1 min-w-0 pr-6">
+                  <h4 className="text-xs font-bold font-sans text-[var(--text)] line-clamp-1 leading-snug">{prod.title}</h4>
+                  <p className="text-[10px] text-[var(--text3)] mt-1 flex items-center gap-1.5 font-mono">
+                    <Calendar className="w-3 h-3" />
+                    {new Date(prod.createdAt).toLocaleDateString('id-ID')}
+                  </p>
+                </div>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (confirm(`Yakin ingin menghapus produk "${prod.title}"?`)) {
+                      onDeleteProduct(prod.id);
+                      if (selectedProduct?.id === prod.id) setSelectedProduct(null);
+                    }
+                  }}
+                  className="absolute right-3.5 top-5 p-1 text-[var(--text3)] hover:text-[var(--error)] rounded-lg hover:bg-[var(--surface3)] transition-colors"
+                  title="Hapus dari arsip"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            );
+          })}
+
+          {filteredProducts.length === 0 && (
+            <div className="text-center py-12 border border-dashed border-[var(--border)] rounded-xl bg-[var(--surface2)] text-xs text-[var(--text3)] italic">
+              Tidak ada produk tersimpan di folder ini.
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Right Column: Library Preview Workspace (8 Cols) */}
+      <div className="lg:col-span-8 min-h-[500px]">
+        
+        <AnimatePresence mode="wait">
+          {!selectedProduct ? (
+            <div className="h-full bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-10 shadow-[var(--shadow)] flex flex-col items-center justify-center text-center space-y-4 min-h-[480px]">
+              <Folder className="w-12 h-12 text-[var(--text3)]" />
+              <div>
+                <h3 className="font-display text-base font-bold text-[var(--text)]">Pilih produk kearsipan</h3>
+                <p className="text-xs text-[var(--text3)]">Klik salah satu produk digital di panel kiri untuk membuka workspace peninjauan.</p>
+              </div>
+            </div>
+          ) : (
+            <motion.div
+              key={selectedProduct.id}
+              initial={{ opacity: 0, y: 15 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0 }}
+              className="space-y-6"
+            >
+              
+              {/* Workspace Action Bar */}
+              <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-4 shadow-[var(--shadow)] flex flex-wrap items-center justify-between gap-4">
+                
+                {/* Information Header */}
+                <div className="flex items-center gap-2">
+                  <div className="w-2 relative flex items-center justify-center">
+                    <span className="h-2 w-2 rounded-full bg-[var(--success)] animate-pulse" />
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-[var(--text3)] uppercase tracking-wider font-bold">WORKSPACE ARSIP</span>
+                    <h4 className="text-xs font-bold line-clamp-1 text-[var(--text)] leading-none">{selectedProduct.title}</h4>
+                  </div>
+                </div>
+
+                {/* Operations */}
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => handleCopyMarkdown(selectedProduct)}
+                    className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--surface2)] text-[var(--text2)] hover:bg-[var(--surface3)] border border-[var(--border)] rounded-lg text-xs font-semibold"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    Copy Markdown
+                  </button>
+
+                  <button
+                    onClick={() => handleDownloadPDF(selectedProduct)}
+                    className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--text)] text-[var(--surface)] hover:opacity-90 rounded-lg text-xs font-bold"
+                  >
+                    <Download className="w-3.5 h-3.5 text-[var(--gold)]" />
+                    Unduh PDF
+                  </button>
+                </div>
+
+              </div>
+
+              {/* Multi-Tab Selector for Assets/Copies inside archive */}
+              {(selectedProduct.marketingKit || selectedProduct.coverImage || selectedProduct.audioUrl || selectedProduct.videoUrl) && (
+                <div className="flex p-1 bg-[var(--surface2)] border border-[var(--border)] rounded-xl gap-1 w-fit">
+                  <button
+                    onClick={() => setPreviewTab('content')}
+                    className={`px-3 py-1 text-xs font-bold rounded-lg transition-all ${previewTab === 'content' ? 'bg-[var(--surface)] text-[var(--text)] shadow-sm' : 'text-[var(--text3)] hover:text-[var(--text2)]'}`}
+                  >
+                    Materi Inti
+                  </button>
+                  {selectedProduct.marketingKit && (
+                    <button
+                      onClick={() => setPreviewTab('marketing')}
+                      className={`px-3 py-1 text-xs font-bold rounded-lg transition-all ${previewTab === 'marketing' ? 'bg-[var(--surface)] text-[var(--text)] shadow-sm' : 'text-[var(--text3)] hover:text-[var(--text2)]'}`}
+                    >
+                      Marketing Copy
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Workspace Content Viewing */}
+              <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-8 shadow-[var(--shadow)] space-y-6">
+                
+                {previewTab === 'content' ? (
+                  <div className="space-y-6">
+                    {/* Cover Frame representation in library if available */}
+                    {selectedProduct.coverImage && (
+                      <div className="flex gap-4 items-center p-4 bg-[var(--surface2)] rounded-xl border border-[var(--border)]">
+                        <img src={selectedProduct.coverImage} className="w-16 h-22 object-cover rounded-lg border border-[var(--border)] relative" />
+                        <div className="space-y-1">
+                          <span className="text-[9px] bg-[var(--gold)] text-black font-bold uppercase py-0.5 px-1.5 rounded">FRONT COVER GRAPHIC</span>
+                          <h5 className="text-xs font-bold text-[var(--text)] mt-1">{selectedProduct.title}</h5>
+                          <p className="text-[10px] text-[var(--text3)]">Visual mockup cover tersimpan aman di database lokal.</p>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Synthesized Audio & Video playback inside Archive */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      {selectedProduct.audioUrl && (
+                        <div className="p-3 bg-[var(--surface2)] border border-[var(--border)] rounded-xl space-y-1">
+                          <span className="text-[9px] font-bold text-[var(--success)] uppercase flex items-center gap-1">
+                            <Headphones className="w-3 h-3" /> Audio Overview Available
+                          </span>
+                          <audio src={selectedProduct.audioUrl} controls className="w-full h-8 mt-1" />
+                        </div>
+                      )}
+                      
+                      {selectedProduct.videoUrl && (
+                        <div className="p-3 bg-[var(--surface2)] border border-[var(--border)] rounded-xl space-y-1">
+                          <span className="text-[9px] font-bold text-purple-500 uppercase flex items-center gap-1">
+                            <Video className="w-3 h-3" /> Visual Video Trailer HD
+                          </span>
+                          <video src={selectedProduct.videoUrl} controls className="w-full rounded-lg border border-[var(--border)] mt-1 h-32 object-cover" />
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="prose dark:prose-invert max-w-full text-[var(--text)] leading-relaxed">
+                      <ReactMarkdown>{selectedProduct.content}</ReactMarkdown>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="prose dark:prose-invert max-w-full text-[var(--text)] leading-relaxed">
+                    <ReactMarkdown>{selectedProduct.marketingKit || ''}</ReactMarkdown>
+                  </div>
+                )}
+
+              </div>
+
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+      </div>
+
+    </div>
+  );
+};

@@ -1,0 +1,81 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+export type ProductType = 
+  | 'ebook' 
+  | 'workbook' 
+  | 'checklist' 
+  | 'sop' 
+  | 'prompt-pack' 
+  | 'template-pack' 
+  | 'mini-course' 
+  | 'lead-magnet';
+
+export interface BrandIntelligence {
+  project_name: string;
+  brand_name: string;
+  niche: string;
+  target_audience: string;
+  pain_points: string[];
+  goals: string[];
+  usp: string[];
+  positioning: string;
+  tone_of_voice: string;
+  offer: string;
+}
+
+export interface Project {
+  id: string; // e.g. 'aladzan-corpora', 'nasru', 'rumafix', or random UUID
+  name: string;
+  brandIntelligence: BrandIntelligence;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface Product {
+  id: string;
+  projectId: string;
+  title: string;
+  type: ProductType;
+  content: string; // Markdown generated content
+  createdAt: number;
+  coverImage: string | null;
+  audioUrl: string | null;
+  videoUrl: string | null;
+  marketingKit: string | null;
+  illustrations: string[];
+}
+
+export interface ProductFamily {
+  id: string;
+  projectId: string;
+  coreIdea: string;
+  items: { 
+    type: ProductType; 
+    title: string; 
+    description: string; 
+    generatedProductId?: string; // Links to a generated Product if the user clicked "Generate Content" on it
+  }[];
+  createdAt: number;
+}
+
+export interface AppState {
+  theme: 'light' | 'dark';
+  selectedProjectId: string | null;
+  activeTab: 'brand-intelligence' | 'product-generator' | 'product-family' | 'product-library';
+  isGeneratingProduct: boolean;
+  isBuildingEbookIterative: boolean;
+  currentBuildingChapterCount: number;
+  totalChaptersToBuild: number;
+  buildingProgressMessage: string;
+  isGeneratingAudio: boolean;
+  isGeneratingVideo: boolean;
+  isGeneratingImages: boolean;
+  isGeneratingMarketingKit: boolean;
+  isDownloadingPDF: boolean;
+  lastApiCallTime: number;
+  notification: { message: string; type: 'success' | 'error' | 'info' } | null;
+  countdownData: { seconds: number; message: string; onComplete: () => void } | null;
+}
