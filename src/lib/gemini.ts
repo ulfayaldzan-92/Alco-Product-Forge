@@ -1,9 +1,15 @@
 import { GoogleGenAI, Modality } from "@google/genai";
 
 export function getAI() {
-  const currentApiKey = process.env.API_KEY || process.env.GEMINI_API_KEY;
+  const localApiKey = typeof window !== 'undefined'
+    ? localStorage.getItem('alco_forge_gemini_api_key') || localStorage.getItem('alco_gemini_api_key')
+    : null;
+  const environmentApiKey = typeof process !== 'undefined'
+    ? process.env?.API_KEY || process.env?.GEMINI_API_KEY
+    : null;
+  const currentApiKey = localApiKey || environmentApiKey;
   if (!currentApiKey) {
-    throw new Error("Gemini API Key is missing. Please check your environment variables.");
+    throw new Error("API Key Gemini belum terhubung. Klik tombol AI di bagian atas untuk mengaktifkan Product Forge.");
   }
   return new GoogleGenAI({ apiKey: currentApiKey });
 }
@@ -241,52 +247,8 @@ export async function generateAudioOverview(text: string) {
       return audioData;
     });
   } catch (error) {
-    console.warn("[generateAudioOverview] Fallback chime triggered due to:", error);
-    return generateFallbackWavBase64();
-  }
-}
-
-export async function generateVideoTrailer(productTitle: string, content: string) {
-  try {
-    const ai = getAI();
-    const model = 'veo-3.1-lite-generate-preview';
-
-    return await callWithRetry(async () => {
-      let operation = await ai.models.generateVideos({
-        model,
-        prompt: `A high-end cinematic course trailer for "${productTitle}".
-        Visuals: Dynamic, professional, inspiring, showing growth and success.
-        Context: ${content.substring(0, 500)}`,
-        config: {
-          numberOfVideos: 1,
-          resolution: '720p',
-          aspectRatio: '16:9'
-        }
-      });
-
-      while (!operation.done) {
-        await new Promise(resolve => setTimeout(resolve, 10000));
-        operation = await ai.operations.getVideosOperation({ operation: operation });
-      }
-
-      const downloadLink = operation.response?.generatedVideos?.[0]?.video?.uri;
-      if (!downloadLink) return null;
-
-      const currentApiKey = process.env.API_KEY || process.env.GEMINI_API_KEY;
-      const response = await fetch(downloadLink, {
-        method: 'GET',
-        headers: {
-          'x-goog-api-key': currentApiKey!,
-        },
-      });
-
-      const blob = await response.blob();
-      return URL.createObjectURL(blob);
-    });
-  } catch (error) {
-    console.warn("[generateVideoTrailer] Fallback looping abstract gradient video triggered due to:", error);
-    // Return a high quality abstract moving particle lights looping video from a premium public Vimeo/Wistia exterior CDN
-    return "https://player.vimeo.com/external/459389137.sd.mp4?s=89438677afbd441639a5ca2dca97f267781b0171&profile_id=165&oauth2_token_id=57447761";
+    console.error("[generateAudioOverview] Preview audio gagal dibuat:", error);
+    throw new Error("Preview audio belum berhasil dibuat. Coba lagi setelah beberapa saat.");
   }
 }
 
@@ -352,11 +314,11 @@ export async function generateImage(
 
       console.error(`[generateImage] Error on attempt ${attempt + 1}:`, error);
       if (attempt === 2) {
-        // Final attempt failed, return fallback
-        return `https://picsum.photos/seed/${Math.random()}/${aspectRatio === '1:1' ? '1024/1024' : '768/1024'}`;
+        // Jangan tampilkan gambar stok acak sebagai seolah-olah hasil AI produk.
+        return null;
       }
     }
   }
 
-  return `https://picsum.photos/seed/${Math.random()}/${aspectRatio === '1:1' ? '1024/1024' : '768/1024'}`;
+  return null;
 }

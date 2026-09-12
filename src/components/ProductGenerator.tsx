@@ -30,7 +30,7 @@ import {
 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { Project, ProductType, Product, AppState } from '../types';
-import { generateContent, generateAudioOverview, generateVideoTrailer, generateImage } from '../lib/gemini';
+import { generateContent, generateAudioOverview, generateImage } from '../lib/gemini';
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
 
@@ -100,6 +100,11 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
 
   const contentRef = useRef<HTMLDivElement>(null);
 
+  React.useEffect(() => {
+    const suggestedTitle = activeProject.brandIntelligence.offer_blueprint?.product_title || "";
+    if (suggestedTitle) setTitleIdea(suggestedTitle);
+  }, [activeProject.id]);
+
   const handleGenerate = async () => {
     const bi = activeProject.brandIntelligence;
     if (!bi.brand_name) {
@@ -125,6 +130,11 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
     Positioning: ${bi.positioning}
     USP: ${bi.usp.join(', ')}
     Core Offer: ${bi.offer}
+    Janji Produk: ${bi.offer_blueprint?.product_promise || 'Pastikan isi produk memberi manfaat yang jelas dan dapat diterapkan.'}
+    Mekanisme Solusi: ${bi.offer_blueprint?.mechanism_or_solution || 'Jelaskan langkah praktis yang bisa diikuti pembeli.'}
+    Bonus yang telah disetujui: ${(bi.offer_blueprint?.bonuses || []).join(', ') || 'Tidak ada bonus khusus.'}
+    Upsell yang telah direncanakan: ${bi.offer_blueprint?.upsell || 'Belum ada.'}
+    Batasan Offer: ${(bi.offer_blueprint?.constraints || []).join(' ')}
 
     Tugas Anda: Menghasilkan materi isi produk digital jenis "${productType}" yang SANGAT DETAIL, KOMPREHENSIF, & SIAP PAKAI/JUAL (bukan sekedar kerangka kosong).
     Lengkapi pembahasannya dengan sub-bab menyeluruh, penjelasan padat isi, dan latihan konkret.
@@ -143,6 +153,8 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
     - Sertakan bagian Kata Pengantar yang mengikat audiens berdasarkan masalah utama mereka (Pain Points: ${bi.pain_points.join(', ')}), dan tujuan sukses mereka (Goals: ${bi.goals.join(', ')}).
     - Berikan instruksi pengerjaan praktis di setiap bab agar produk bernilai tinggi.
     - Di bagian penutupan, hadirkan Call To Action (CTA) yang menggiring mereka menuju Core Offer: ${bi.offer}.
+    - Pastikan isi utama benar-benar memenuhi Janji Produk. Jangan membuat klaim hasil atau bonus baru yang tidak ada dalam Offer Blueprint.
+    - Jika bonus telah disetujui, sertakan bagian ringkas "Aset Bonus yang Menyertai Produk" yang menjelaskan fungsi setiap bonus tanpa mengubah janji atau harga.
 
     Tulis dalam format Markdown yang indah dan bersahabat untuk dibaca langsung oleh pembeli produk.`;
 
@@ -398,29 +410,6 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
     }
   };
 
-  const handleCreateVideoTrailer = async () => {
-    if (!generatedProduct) return;
-    setAppState(prev => ({ ...prev, isGeneratingVideo: true }));
-    showNotification('Gemini sedang merender bumper video sinematik kursus...', 'info');
-
-    try {
-      const url = await generateVideoTrailer(generatedProduct.title, generatedProduct.content);
-      if (url) {
-        const updated = { ...generatedProduct, videoUrl: url };
-        setGeneratedProduct(updated);
-        onSaveNewProduct(updated);
-        showNotification('Video Bumper Trailer berhasil diproduksi!', 'success');
-      } else {
-        showNotification('Gagal memproses render video.', 'error');
-      }
-    } catch (e) {
-      console.error(e);
-      showNotification('Gagal memproduksi video.', 'error');
-    } finally {
-      setAppState(prev => ({ ...prev, isGeneratingVideo: false }));
-    }
-  };
-
   const handleDownloadPDF = async () => {
     if (!generatedProduct) return;
     setAppState(prev => ({ ...prev, isDownloadingPDF: true }));
@@ -565,6 +554,102 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
     const cleanText = generatedProduct.content;
     navigator.clipboard.writeText(cleanText);
     showNotification('Markdown Konten Tersalin! Tempel langsung pada Google Docs.', 'success');
+  };
+
+  const buildProductBlueprint = () => {
+    if (!generatedProduct) return null;
+
+    return {
+      blueprint_type: 'product_forge_blueprint',
+      schema_version: '1.0.0',
+      source_app: 'alco-product-forge',
+      generated_at: new Date().toISOString(),
+      project: {
+        id: activeProject.id,
+        name: activeProject.name,
+        brand: activeProject.brandIntelligence
+      },
+      product: {
+        id: generatedProduct.id,
+        title: generatedProduct.title,
+        type: generatedProduct.type,
+        content_markdown: generatedProduct.content,
+        marketing_kit: generatedProduct.marketingKit,
+        cover_image: generatedProduct.coverImage,
+        audio_preview_available: Boolean(generatedProduct.audioUrl)
+      },
+      recommended_next_steps: [
+        'Review and finalize the product content and cover.',
+        'Open ALCO Creative System to build a Meta Ads campaign and launch assets.',
+        'Open ALCO Auto Motion only when a final launch video needs to be rendered.'
+      ]
+    };
+  };
+
+  const handleDownloadProductBlueprint = () => {
+    const blueprint = buildProductBlueprint();
+    if (!blueprint) return;
+    const blob = new Blob([JSON.stringify(blueprint, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    const safeTitle = generatedProduct!.title.toLowerCase().replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'product';
+    anchor.href = url;
+    anchor.download = `${safeTitle}-product-blueprint.json`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+    showNotification('Product Blueprint siap diteruskan ke aplikasi ALCO berikutnya.', 'success');
+  };
+
+  const handleCopyLaunchBrief = async () => {
+    const blueprint = buildProductBlueprint();
+    if (!blueprint) return;
+    const { brand } = blueprint.project;
+    const brief = `LAUNCH BRIEF\nProduk: ${blueprint.product.title}\nFormat: ${blueprint.product.type}\nBrand: ${brand.brand_name}\nAudiens: ${brand.target_audience}\nMasalah: ${brand.pain_points.join('; ')}\nUSP: ${brand.usp.join('; ')}\nOffer: ${brand.offer}\n\nGunakan brief ini di ALCO Creative System untuk merancang campaign Meta Ads, atau di ALCO Auto Motion untuk merender video final.`;
+    await navigator.clipboard.writeText(brief);
+    showNotification('Launch brief tersalin. Lanjutkan produksi di ALCO Creative System atau Auto Motion.', 'success');
+  };
+
+  const handleContinueToAds = () => {
+    if (!generatedProduct || !activeProject.sourceCreativeProjectId) {
+      showNotification('Produk ini tidak berasal dari Creative System. Gunakan Salin Brief Launch untuk meneruskan secara manual.', 'info');
+      return;
+    }
+
+    try {
+      const payload = {
+        blueprint_type: 'product_forge_completion_handoff',
+        schema_version: '1.0.0',
+        source_app: 'alco-product-forge',
+        source_creative_project_id: activeProject.sourceCreativeProjectId,
+        completed_at: new Date().toISOString(),
+        product: {
+          id: generatedProduct.id,
+          title: generatedProduct.title,
+          type: generatedProduct.type,
+          content_ready: Boolean(generatedProduct.content),
+          cover_ready: Boolean(generatedProduct.coverImage),
+          audio_preview_ready: Boolean(generatedProduct.audioUrl),
+          marketing_kit_ready: Boolean(generatedProduct.marketingKit),
+        },
+        offer_blueprint: activeProject.brandIntelligence.offer_blueprint || null,
+        brand_context: {
+          brand_name: activeProject.brandIntelligence.brand_name,
+          niche: activeProject.brandIntelligence.niche,
+          target_audience: activeProject.brandIntelligence.target_audience,
+          offer: activeProject.brandIntelligence.offer,
+        },
+      };
+      const bytes = new TextEncoder().encode(JSON.stringify(payload));
+      let binary = '';
+      bytes.forEach((byte) => { binary += String.fromCharCode(byte); });
+      const handoff = btoa(binary);
+      const baseUrl = localStorage.getItem('alco_creative_system_url') || 'http://localhost:5173/dashboard';
+      window.open(`${baseUrl}${baseUrl.includes('?') ? '&' : '?'}product_handoff=${encodeURIComponent(handoff)}&source=product-forge`, '_blank');
+      showNotification('Produk final dikirim. Lanjutkan ke persiapan iklan di Creative System.', 'success');
+    } catch (error) {
+      console.error(error);
+      showNotification('Gagal mengirim produk final ke Creative System.', 'error');
+    }
   };
 
   return (
@@ -839,7 +924,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                       onClick={() => setActiveSubTab('assets')}
                       className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all ${activeSubTab === 'assets' ? 'bg-[var(--surface)] text-[var(--text)] shadow-sm' : 'text-[var(--text3)] hover:text-[var(--text2)]'}`}
                     >
-                      Bahan Promosi & Multi-Media
+                      Aset Produk & Handoff
                     </button>
                   </div>
 
@@ -860,6 +945,14 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                     >
                       <Download className="w-3.5 h-3.5 text-[var(--gold)]" />
                       Unduh PDF
+                    </button>
+                    <button
+                      onClick={handleDownloadProductBlueprint}
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--surface2)] text-[var(--text2)] hover:bg-[var(--surface3)] border border-[var(--border)] rounded-lg text-xs font-semibold"
+                      title="Unduh data produk untuk diteruskan ke aplikasi ALCO lain"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      Blueprint Produk
                     </button>
                   </div>
 
@@ -932,7 +1025,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                 {activeSubTab === 'assets' && (
                   <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-6 shadow-[var(--shadow)] space-y-6">
                     <h3 className="font-display font-medium text-sm text-[var(--text)] border-b border-[var(--border)] pb-2 flex items-center gap-1.5">
-                      <Wand2 className="w-4 h-4 text-[var(--accent)]" /> Multi-Media Generator Launchpad
+                      <Wand2 className="w-4 h-4 text-[var(--accent)]" /> Aset Produk &amp; Handoff Launch
                     </h3>
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -976,9 +1069,9 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                         <div className="space-y-1">
                           <div className="flex items-center gap-2">
                             <Headphones className="w-4 h-4 text-[var(--success)]" />
-                            <h4 className="text-xs font-bold text-[var(--text)]">Audio Overview Podcast</h4>
+                            <h4 className="text-xs font-bold text-[var(--text)]">Preview Audio Produk <span className="font-normal text-[var(--text3)]">(Opsional)</span></h4>
                           </div>
-                          <p className="text-[11px] text-[var(--text3)]">NotebookLM Podcast conversation sintetis membahas detail produk.</p>
+                          <p className="text-[11px] text-[var(--text3)]">Buat bonus atau preview audio setelah materi produk final. Ini bukan aset iklan utama.</p>
                         </div>
                         <div className="mt-4">
                           {generatedProduct.audioUrl ? (
@@ -989,7 +1082,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                                 disabled={appState.isGeneratingAudio}
                                 className="w-full text-center text-[9px] text-[var(--text3)] hover:underline"
                               >
-                                Re-Synthesize Audio
+                                Buat Ulang Preview Audio
                               </button>
                             </div>
                           ) : (
@@ -999,49 +1092,33 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                               className="w-full py-2 bg-[var(--success)]/10 text-[var(--success)] border border-[var(--success)]/20 hover:bg-[var(--success)]/15 text-[10px] font-bold rounded-lg transition-all flex items-center justify-center gap-1"
                             >
                               <Headphones className="w-3.5 h-3.5" />
-                              {appState.isGeneratingAudio ? 'Menjalankan Sintesis...' : 'Produksi Podcast Audio'}
+                              {appState.isGeneratingAudio ? 'Menjalankan Sintesis...' : 'Buat Preview Audio'}
                             </button>
                           )}
                         </div>
                       </div>
 
-                      {/* Video Trailer */}
+                      {/* Launch handoff */}
                       <div className="border border-[var(--border)] rounded-xl p-4 bg-[var(--surface2)] flex flex-col justify-between md:col-span-2">
                         <div className="space-y-1">
                           <div className="flex items-center gap-2">
                             <Video className="w-4 h-4 text-purple-500" />
-                            <h4 className="text-xs font-bold text-[var(--text)]">Visual Video Trailer HD</h4>
+                            <h4 className="text-xs font-bold text-[var(--text)]">Lanjutkan ke Produksi Launch</h4>
                           </div>
-                          <p className="text-[11px] text-[var(--text3)]">Animasi bumper promosi resolusi tinggi (720p) representasi produk kursus digital.</p>
+                          <p className="text-[11px] text-[var(--text3)]">Product Forge menyelesaikan produk. Bangun strategi Meta Ads di ALCO Creative System, lalu render video final di ALCO Auto Motion bila diperlukan.</p>
                         </div>
                         <div className="mt-4 flex flex-col sm:flex-row gap-3 items-center justify-between">
-                          {generatedProduct.videoUrl ? (
-                            <div className="w-full space-y-2">
-                              <video src={generatedProduct.videoUrl} controls className="w-full rounded-lg border border-[var(--border)] shadow-md" />
-                              <button
-                                onClick={handleCreateVideoTrailer}
-                                disabled={appState.isGeneratingVideo}
-                                className="w-full text-center text-[10px] text-[var(--text3)] hover:underline"
-                              >
-                                Re-render Video
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="w-full flex flex-col sm:flex-row gap-4 items-center justify-between">
-                              <div className="flex items-center gap-1.5 text-[10px] text-[var(--text2)] bg-[var(--surface3)] px-2.5 py-1.5 rounded-lg border border-[var(--border)]">
-                                <AlertCircle className="w-3.5 h-3.5 text-neutral-500" /> 
-                                Prosedur render Veo 3D membutuhkan waktu ~30 detik.
-                              </div>
-                              <button
-                                onClick={handleCreateVideoTrailer}
-                                disabled={appState.isGeneratingVideo}
-                                className="px-5 py-2.5 bg-purple-600 hover:bg-purple-700 text-white text-[10px] font-bold rounded-lg transition-all flex items-center gap-1 shrink-0"
-                              >
-                                <Video className="w-3.5 h-3.5" />
-                                {appState.isGeneratingVideo ? 'Memproses Bumper...' : 'Jalankan Render Media (Veo-Lite)'}
-                              </button>
-                            </div>
-                          )}
+                          <div className="flex items-center gap-1.5 text-[10px] text-[var(--text2)] bg-[var(--surface3)] px-2.5 py-1.5 rounded-lg border border-[var(--border)]">
+                            <AlertCircle className="w-3.5 h-3.5 text-neutral-500" />
+                            Video tidak dirender di Product Forge agar strategi dan biaya tetap terkendali.
+                          </div>
+                          <button
+                            onClick={activeProject.sourceCreativeProjectId ? handleContinueToAds : handleCopyLaunchBrief}
+                            className="px-5 py-2.5 bg-purple-600 hover:bg-purple-700 text-white text-[10px] font-bold rounded-lg transition-all flex items-center gap-1 shrink-0"
+                          >
+                            {activeProject.sourceCreativeProjectId ? <Video className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                            {activeProject.sourceCreativeProjectId ? 'Lanjut Siapkan Iklan' : 'Salin Brief Launch'}
+                          </button>
                         </div>
                       </div>
 

@@ -24,11 +24,22 @@ export interface BrandIntelligence {
   positioning: string;
   tone_of_voice: string;
   offer: string;
+  offer_blueprint?: {
+    product_title: string;
+    product_promise: string;
+    mechanism_or_solution: string;
+    price: string;
+    bonuses: string[];
+    upsell: string;
+    guarantee: string;
+    constraints: string[];
+  };
 }
 
 export interface Project {
   id: string; // e.g. 'aladzan-corpora', 'nasru', 'rumafix', or random UUID
   name: string;
+  sourceCreativeProjectId?: string;
   brandIntelligence: BrandIntelligence;
   createdAt: number;
   updatedAt: number;

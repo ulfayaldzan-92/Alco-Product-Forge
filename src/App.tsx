@@ -48,6 +48,22 @@ const CALMING_MESSAGES = [
   "🌟 Setiap detik menciptakan kualitas yang lebih baik...",
 ];
 
+const decodeProductForgeHandoff = () => {
+  const handoff = new URLSearchParams(window.location.search).get('handoff');
+  if (!handoff) return null;
+
+  try {
+    const binary = atob(handoff);
+    const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
+    const payload = JSON.parse(new TextDecoder().decode(bytes));
+    if (payload?.blueprint_type !== 'product_forge_offer_blueprint') return null;
+    return payload;
+  } catch (error) {
+    console.error('Gagal membaca Offer Blueprint dari Creative System:', error);
+    return null;
+  }
+};
+
 interface CountdownOverlayProps {
   seconds: number;
   message: string;
@@ -112,6 +128,10 @@ export default function App() {
   const [projects, setProjects] = useState<Project[]>(INITIAL_PROJECTS);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>('aladzan-corpora');
   const [products, setProducts] = useState<Product[]>([]);
+  const [isHydrated, setIsHydrated] = useState(false);
+  const [showApiSetup, setShowApiSetup] = useState(false);
+  const [apiKeyInput, setApiKeyInput] = useState('');
+  const [hasApiKey, setHasApiKey] = useState(false);
 
   // Operational state
   const [appState, setAppState] = useState<AppState>({
@@ -161,17 +181,22 @@ export default function App() {
     if (savedTheme === 'dark' || savedTheme === 'light') {
       setAppState(prev => ({ ...prev, theme: savedTheme }));
     }
+    const savedApiKey = localStorage.getItem('alco_forge_gemini_api_key') || localStorage.getItem('alco_gemini_api_key');
+    setHasApiKey(Boolean(savedApiKey?.trim()));
+    setIsHydrated(true);
   }, []);
 
   // Persist DB Projects
   useEffect(() => {
+    if (!isHydrated) return;
     localStorage.setItem('alco_forge_projects_v2', JSON.stringify(projects));
-  }, [projects]);
+  }, [projects, isHydrated]);
 
   // Persist DB Products
   useEffect(() => {
+    if (!isHydrated) return;
     localStorage.setItem('alco_forge_products_v2', JSON.stringify(products));
-  }, [products]);
+  }, [products, isHydrated]);
 
   // Handle active theme changes
   useEffect(() => {
@@ -189,6 +214,74 @@ export default function App() {
       setAppState(prev => ({ ...prev, notification: null }));
     }, 4000);
   };
+
+  const saveApiKey = () => {
+    const apiKey = apiKeyInput.trim();
+    if (!apiKey) {
+      showNotification('Tempel API Key Gemini terlebih dahulu.', 'error');
+      return;
+    }
+    localStorage.setItem('alco_forge_gemini_api_key', apiKey);
+    setHasApiKey(true);
+    setApiKeyInput('');
+    setShowApiSetup(false);
+    showNotification('AI Product Forge sudah aktif pada perangkat ini.', 'success');
+  };
+
+  // Creative System may open Product Forge with a compact Offer Blueprint.
+  // The user sees a ready-to-build product project, not a technical JSON import flow.
+  useEffect(() => {
+    if (!isHydrated) return;
+    const handoff = decodeProductForgeHandoff();
+    if (!handoff) return;
+
+    const brief = handoff.product_creation_brief || {};
+    const sourceBrand = handoff.brand_intelligence || {};
+    const baseId = String(handoff.source_project?.id || brief.product_title || 'creative-project')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '');
+    const projectId = `creative-${baseId || 'project'}-${Date.now()}`;
+    const productTitle = String(brief.product_title || handoff.source_project?.name || 'Produk Digital Baru');
+
+    const project: Project = {
+      id: projectId,
+      name: productTitle,
+      sourceCreativeProjectId: typeof handoff.source_project?.id === 'string' ? handoff.source_project.id : undefined,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      brandIntelligence: {
+        project_name: productTitle,
+        brand_name: String(sourceBrand.brand_name || handoff.source_project?.name || 'Brand Baru'),
+        niche: String(sourceBrand.niche || 'Produk digital'),
+        target_audience: String(brief.target_audience || sourceBrand.target_audience || 'Target pembeli'),
+        pain_points: Array.isArray(sourceBrand.pain_points) ? sourceBrand.pain_points : [],
+        goals: Array.isArray(sourceBrand.goals) ? sourceBrand.goals : [],
+        usp: Array.isArray(sourceBrand.usp) ? sourceBrand.usp : [],
+        positioning: String(sourceBrand.positioning || brief.product_promise || ''),
+        tone_of_voice: String(sourceBrand.tone_of_voice || 'Jelas, membantu, dan profesional'),
+        offer: String(brief.main_offer || productTitle),
+        offer_blueprint: {
+          product_title: productTitle,
+          product_promise: String(brief.product_promise || ''),
+          mechanism_or_solution: String(brief.mechanism_or_solution || ''),
+          price: String(brief.price || ''),
+          bonuses: Array.isArray(brief.bonuses) ? brief.bonuses : [],
+          upsell: String(brief.upsell || ''),
+          guarantee: String(brief.guarantee || ''),
+          constraints: Array.isArray(brief.constraints) ? brief.constraints : [],
+        },
+      },
+    };
+
+    setProjects(previous => [project, ...previous]);
+    setSelectedProjectId(projectId);
+    setPrefilledTitle(productTitle);
+    setPrefilledType('ebook');
+    setAppState(previous => ({ ...previous, selectedProjectId: projectId, activeTab: 'product-generator' }));
+    window.history.replaceState({}, document.title, window.location.pathname);
+    showNotification('Offer Blueprint diterima. Review produk lalu mulai buat isi produknya.', 'success');
+  }, [isHydrated]);
 
   const waitWithCountdown = (seconds: number, message: string): Promise<void> => {
     return new Promise(resolve => {
@@ -349,6 +442,30 @@ export default function App() {
         )}
       </AnimatePresence>
 
+      {showApiSetup && (
+        <div className="fixed inset-0 z-[360] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-6 shadow-2xl space-y-5">
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-widest text-[var(--accent)]">Aktivasi AI</p>
+              <h2 className="mt-1 font-display text-xl font-bold text-[var(--text)]">Hubungkan Gemini API Key</h2>
+              <p className="mt-2 text-xs leading-relaxed text-[var(--text3)]">Kunci disimpan lokal di perangkat ini dan dipakai hanya saat Anda menjalankan fitur AI Product Forge.</p>
+            </div>
+            <input
+              type="password"
+              autoFocus
+              value={apiKeyInput}
+              onChange={(event) => setApiKeyInput(event.target.value)}
+              placeholder="Tempel Gemini API Key Anda"
+              className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface2)] px-3 py-3 text-xs text-[var(--text)] outline-none focus:ring-1 focus:ring-[var(--accent)]"
+            />
+            <div className="flex gap-3">
+              <button onClick={() => setShowApiSetup(false)} className="flex-1 rounded-xl border border-[var(--border)] px-4 py-3 text-xs font-bold text-[var(--text2)]">Batal</button>
+              <button onClick={saveApiKey} className="flex-1 rounded-xl bg-[var(--accent)] px-4 py-3 text-xs font-bold text-black">Aktifkan AI</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Dynamic Pacing delay overlay */}
       {appState.countdownData && (
         <CountdownOverlay
@@ -378,8 +495,16 @@ export default function App() {
             {/* Quick connection state indicators */}
             <div className="hidden sm:flex items-center gap-1.5 text-xs font-semibold text-[var(--text2)] bg-[var(--surface2)] px-3 py-1.5 rounded-xl border border-[var(--border)]">
               <ShieldCheck className="w-4 h-4 text-[var(--success)]" />
-              <span>COGNITIVE CORE ACTIVE</span>
+              <span>{hasApiKey ? 'AI TERHUBUNG' : 'AI BELUM AKTIF'}</span>
             </div>
+
+            <button
+              onClick={() => setShowApiSetup(true)}
+              className="px-3 py-2.5 bg-[var(--surface2)] hover:bg-[var(--surface3)] rounded-xl text-[var(--text2)] border border-[var(--border)] transition-colors text-[10px] font-bold"
+              title="Hubungkan atau ganti Gemini API Key"
+            >
+              {hasApiKey ? 'Atur AI' : 'Aktifkan AI'}
+            </button>
 
             <button
               onClick={toggleTheme}

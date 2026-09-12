@@ -1,22 +1,52 @@
 {
-  "name": "react-example",
+  "name": "alco-product-forge",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
+  "description": "ALCO Product Forge desktop app",
+  "author": "Aladzan Corpora",
+  "main": "electron/main.cjs",
   "type": "module",
   "scripts": {
-    "dev": "vite --port=3000 --host=0.0.0.0",
+    "dev": "vite --port=5174 --host=127.0.0.1 --strictPort",
     "build": "vite build",
     "preview": "vite preview",
-    "clean": "rm -rf dist",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "desktop:dev": "concurrently \"vite --host 127.0.0.1 --port 5174 --strictPort\" \"wait-on http://127.0.0.1:5174 && electron .\"",
+    "desktop:build": "npm run build && electron-builder --win nsis"
+  },
+  "build": {
+    "appId": "ai.alco.productforge",
+    "productName": "ALCO Product Forge",
+    "directories": {
+      "output": "dist-electron"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
     "@tailwindcss/typography": "^0.5.19",
     "@tailwindcss/vite": "^4.3.0",
     "@vitejs/plugin-react": "^6.0.2",
-    "dotenv": "^17.4.2",
-    "express": "^5.2.1",
     "html2canvas": "^1.4.1",
     "jspdf": "^4.2.1",
     "lucide-react": "^1.16.0",
@@ -27,14 +57,13 @@
     "vite": "^8.0.13"
   },
   "devDependencies": {
-    "@types/express": "^5.0.6",
-    "@types/node": "^25.9.0",
+    "@rolldown/binding-win32-x64-msvc": "^1.2.7",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
-    "autoprefixer": "^10.5.0",
-    "tailwindcss": "^4.3.0",
-    "tsx": "^4.22.3",
+    "concurrently": "^10.0.5",
+    "electron": "^44.1.0",
+    "electron-builder": "^26.15.3",
     "typescript": "~6.0.3",
-    "vite": "^8.0.13"
+    "wait-on": "^9.1.0"
   }
 }
