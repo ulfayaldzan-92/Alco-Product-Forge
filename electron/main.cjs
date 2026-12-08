@@ -230,7 +230,7 @@ function createWindow() {
 
   const isDev = !app.isPackaged && process.env.NODE_ENV !== 'production';
   if (isDev) {
-    const devUrl = process.env.ELECTRON_START_URL || 'http://127.0.0.1:5174';
+    const devUrl = process.env.VITE_DEV_SERVER_URL || process.env.ELECTRON_START_URL || 'http://127.0.0.1:3103';
     mainWindow.loadURL(devUrl);
   } else {
     serveProductionApp()
