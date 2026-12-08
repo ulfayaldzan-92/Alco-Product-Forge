@@ -31,6 +31,8 @@ import { Project, BrandIntelligence, Product, AppState, ProductType } from './ty
 import { INITIAL_PROJECTS } from './data/initialData';
 import { Sidebar } from './components/Sidebar';
 import { desktopDatabase, makeBackup, mergeDatabase, restoreWebDatabase, type ForgeBackup } from './lib/forgeBackup';
+import { OfferHandoffReview } from './components/OfferHandoffReview';
+import { readOfferHandoff, offerFingerprint, type OfferPreview } from './lib/offerHandoff';
 import { ProjectSelector } from './components/ProjectSelector';
 import { LocalBackupPanel } from './components/LocalBackupPanel';
 import { BrandIntelligencePanel } from './components/BrandIntelligencePanel';
@@ -81,22 +83,6 @@ const CALMING_MESSAGES = [
   "🏆 Konten premium butuh proses premium, hampir siap!",
   "🌟 Setiap detik menciptakan kualitas yang lebih baik...",
 ];
-
-const decodeProductForgeHandoff = () => {
-  const handoff = new URLSearchParams(window.location.search).get('handoff');
-  if (!handoff) return null;
-
-  try {
-    const binary = atob(handoff);
-    const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
-    const payload = JSON.parse(new TextDecoder().decode(bytes));
-    if (payload?.blueprint_type !== 'product_forge_offer_blueprint') return null;
-    return payload;
-  } catch (error) {
-    console.error('Gagal membaca Offer Blueprint dari Creative System:', error);
-    return null;
-  }
-};
 
 interface CountdownOverlayProps {
   seconds: number;
@@ -201,6 +187,7 @@ export default function App() {
   });
 
   // Prefilling configurations for triggering transitions between tabs
+  const [offerPreview, setOfferPreview] = useState<OfferPreview | null>(null);
   const [prefilledTitle, setPrefilledTitle] = useState('');
   const [prefilledType, setPrefilledType] = useState<ProductType | undefined>(undefined);
 
@@ -389,60 +376,54 @@ export default function App() {
     showNotification('AI Product Forge sudah aktif pada perangkat ini.', 'success');
   };
 
-  // Creative System may open Product Forge with a compact Offer Blueprint.
-  // The user sees a ready-to-build product project, not a technical JSON import flow.
   useEffect(() => {
     if (!isHydrated) return;
-    const handoff = decodeProductForgeHandoff();
+    const url = new URL(window.location.href);
+    const handoff = url.searchParams.get('handoff');
     if (!handoff) return;
+    url.searchParams.delete('handoff');
+    url.searchParams.delete('source');
+    window.history.replaceState(window.history.state, '', url);
+    Promise.resolve().then(() => {
+      if (handoff.length > 14 * 1024 * 1024) throw new Error('Handoff melebihi batas 10 MiB.');
+      const bytes = Uint8Array.from(atob(handoff), char => char.charCodeAt(0));
+      return readOfferHandoff(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)));
+    }).then(setOfferPreview).catch(error => showNotification(error.message, 'error'));
+  }, [isHydrated]);
 
-    const brief = handoff.product_creation_brief || {};
-    const sourceBrand = handoff.brand_intelligence || {};
-    const baseId = String(handoff.source_project?.id || brief.product_title || 'creative-project')
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '');
-    const projectId = `creative-${baseId || 'project'}-${Date.now()}`;
-    const productTitle = String(brief.product_title || handoff.source_project?.name || 'Produk Digital Baru');
+  const sameHandoff = offerPreview?.handoffId
+    ? projects.find(project => project.offerHandoff?.id === offerPreview.handoffId)
+    : undefined;
+  const reusedHandoffId = !!sameHandoff?.offerHandoff?.checksum &&
+    sameHandoff.offerHandoff.checksum !== offerPreview?.checksum;
+  const matchingOfferProjects = offerPreview
+    ? projects.filter(project => project.sourceCreativeProjectId === offerPreview.project.sourceCreativeProjectId)
+    : [];
 
+  const openOfferProject = (id: string) => {
+    setSelectedProjectId(id);
+    setAppState(previous => ({ ...previous, selectedProjectId: id, activeTab: 'product-generator' }));
+    setOfferPreview(null);
+  };
+
+  const acceptOffer = async (type: ProductType) => {
+    if (!offerPreview) return;
+    const fingerprint = await offerFingerprint(offerPreview);
+    if (reusedHandoffId || sameHandoff || matchingOfferProjects.length) throw new Error('Proyek sumber atau UUID handoff sudah terhubung.');
     const project: Project = {
-      id: projectId,
-      name: productTitle,
-      sourceCreativeProjectId: typeof handoff.source_project?.id === 'string' ? handoff.source_project.id : undefined,
+      ...offerPreview.project,
+      id: crypto.randomUUID(),
       createdAt: Date.now(),
       updatedAt: Date.now(),
-      brandIntelligence: {
-        project_name: productTitle,
-        brand_name: String(sourceBrand.brand_name || handoff.source_project?.name || 'Brand Baru'),
-        niche: String(sourceBrand.niche || 'Produk digital'),
-        target_audience: String(brief.target_audience || sourceBrand.target_audience || 'Target pembeli'),
-        pain_points: Array.isArray(sourceBrand.pain_points) ? sourceBrand.pain_points : [],
-        goals: Array.isArray(sourceBrand.goals) ? sourceBrand.goals : [],
-        usp: Array.isArray(sourceBrand.usp) ? sourceBrand.usp : [],
-        positioning: String(sourceBrand.positioning || brief.product_promise || ''),
-        tone_of_voice: String(sourceBrand.tone_of_voice || 'Jelas, membantu, dan profesional'),
-        offer: String(brief.main_offer || productTitle),
-        offer_blueprint: {
-          product_title: productTitle,
-          product_promise: String(brief.product_promise || ''),
-          mechanism_or_solution: String(brief.mechanism_or_solution || ''),
-          price: String(brief.price || ''),
-          bonuses: Array.isArray(brief.bonuses) ? brief.bonuses : [],
-          upsell: String(brief.upsell || ''),
-          guarantee: String(brief.guarantee || ''),
-          constraints: Array.isArray(brief.constraints) ? brief.constraints : [],
-        },
+      offerHandoff: {
+        ...(offerPreview.handoffId ? { id: offerPreview.handoffId } : {}),
+        ...(offerPreview.checksum ? { checksum: offerPreview.checksum } : {}),
+        fingerprint, productType: type,
       },
     };
-
     setProjects(previous => [project, ...previous]);
-    setSelectedProjectId(projectId);
-    setPrefilledTitle(productTitle);
-    setPrefilledType('ebook');
-    setAppState(previous => ({ ...previous, selectedProjectId: projectId, activeTab: 'product-generator' }));
-    window.history.replaceState({}, document.title, window.location.pathname);
-    showNotification('Offer Blueprint diterima. Review produk lalu mulai buat isi produknya.', 'success');
-  }, [isHydrated]);
+    openOfferProject(project.id);
+  };
 
   const waitWithCountdown = (seconds: number, message: string): Promise<void> => {
     return new Promise(resolve => {
@@ -483,7 +464,7 @@ export default function App() {
 
     const defaultBi: BrandIntelligence = {
       project_name: name,
-      brand_name: name,
+      brand_name: bi?.brand_name || name,
       niche: bi?.niche || '',
       target_audience: bi?.target_audience || '',
       pain_points: bi?.pain_points || [],
@@ -520,18 +501,12 @@ export default function App() {
   };
 
   const handleImportProjects = (imported: Project[]) => {
-    setProjects(prev => {
-      const merged = [...prev];
-      imported.forEach(imp => {
-        const idx = merged.findIndex(m => m.id === imp.id);
-        if (idx >= 0) {
-          merged[idx] = imp; // Overwrite
-        } else {
-          merged.unshift(imp); // Append
-        }
-      });
-      return merged;
-    });
+    const ids = new Set(projects.map(project => project.id));
+    for (const row of imported) {
+      if (ids.has(row.id)) throw new Error('ID proyek konflik. Impor dibatalkan tanpa menimpa data.');
+      ids.add(row.id);
+    }
+    setProjects(prev => [...imported, ...prev]);
 
     if (imported[0]) {
       setSelectedProjectId(imported[0].id);
@@ -695,7 +670,10 @@ export default function App() {
             onCreateProject={handleCreateProject}
             onDeleteProject={handleDeleteProject}
             onImportProjects={handleImportProjects}
+            onPreviewOffer={setOfferPreview}
           />
+          {offerPreview && <OfferHandoffReview preview={offerPreview} projects={matchingOfferProjects} uuidConflict={reusedHandoffId}
+            onOpen={openOfferProject} onAccept={acceptOffer} onCancel={() => setOfferPreview(null)} />}
           {desktopDatabase && <LocalBackupPanel projectId={selectedProjectId} onRestore={restoreLocalBackup}
             isSaved={!storageError && desktopState === lastVerifiedDesktopState} />}
 

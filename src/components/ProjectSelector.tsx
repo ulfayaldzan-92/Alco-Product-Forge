@@ -5,21 +5,95 @@
 
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { 
-  Plus, 
-  Upload, 
-  Download, 
-  Trash2, 
-  FolderOpen, 
-  Sparkles, 
-  Check, 
-  AlertCircle, 
-  Layers, 
+import {
+  Plus,
+  Upload,
+  Download,
+  Trash2,
+  FolderOpen,
+  Sparkles,
+  Check,
+  AlertCircle,
+  Layers,
   Copy,
   Settings
 } from 'lucide-react';
 import { Project, Product, BrandIntelligence } from '../types';
 import { desktopDatabase, makeBackup, parseBackup } from '../lib/forgeBackup';
+import { isOfferHandoff, readOfferHandoff, type OfferPreview } from '../lib/offerHandoff';
+
+function normalizeLegacyBrand(parsed: any, biSource: any): BrandIntelligence {
+  // Complex ALCO Brand Intelligence mapping
+  const brandId = biSource.brandIdentity || {};
+  const audience = biSource.audience || {};
+  const firstOffer = Array.isArray(biSource.offers) && biSource.offers.length > 0 ? biSource.offers[0] : null;
+  const toneVoice = biSource.messaging?.toneOfVoice || {};
+
+  const projName = parsed.name || biSource.projectInfo?.projectName || brandId.brandName || 'IMPORT PROJECT';
+  const brandName = brandId.brandName || biSource.brand_name || projName;
+  const nicheStr = brandId.niche || brandId.industry || biSource.niche || '';
+  const targetAudStr = audience.primaryAudience || audience.secondaryAudience || parsed.audienceData?.selectedOption?.persona_name || biSource.target_audience || '';
+
+  let pps: string[] = [];
+  if (Array.isArray(audience.painPoints) && audience.painPoints.length > 0) {
+    pps = audience.painPoints;
+  } else if (Array.isArray(audience.frustrations) && audience.frustrations.length > 0) {
+    pps = audience.frustrations;
+  } else if (Array.isArray(biSource.pain_points) && biSource.pain_points.length > 0) {
+    pps = biSource.pain_points;
+  } else if (typeof audience.painPoints === 'string' && audience.painPoints) {
+    pps = [audience.painPoints];
+  } else {
+    pps = [];
+  }
+
+  let goalsList: string[] = [];
+  const optDesires = parsed.audienceData?.selectedOption?.emotional_triggers || [];
+  if (Array.isArray(audience.desires) && audience.desires.length > 0) {
+    goalsList = audience.desires;
+  } else if (Array.isArray(biSource.goals) && biSource.goals.length > 0) {
+    goalsList = biSource.goals;
+  } else if (optDesires.length > 0) {
+    goalsList = optDesires;
+  } else if (brandId.mission) {
+    goalsList = [brandId.mission];
+  } else {
+    goalsList = [];
+  }
+
+  let uspList: string[] = [];
+  if (brandId.usp) {
+    uspList = [brandId.usp];
+  } else if (Array.isArray(biSource.usp) && biSource.usp.length > 0) {
+    uspList = biSource.usp;
+  } else if (Array.isArray(brandId.brandValues)) {
+    uspList = brandId.brandValues;
+  }
+
+  let offerStr = '';
+  if (firstOffer) {
+    const mainOf = firstOffer.main_offer || '';
+    const pricing = firstOffer.pricing_strategy || '';
+    const bonuses = Array.isArray(firstOffer.bonuses) ? firstOffer.bonuses.join(', ') : '';
+    offerStr = `${mainOf} (${pricing})${bonuses ? ' + Bonus: ' + bonuses : ''}`;
+  } else {
+    offerStr = biSource.offer || '';
+  }
+
+  const bi: BrandIntelligence = {
+    project_name: projName,
+    brand_name: brandName,
+    niche: nicheStr,
+    target_audience: targetAudStr,
+    pain_points: pps.length > 0 ? pps : ['Mengalami hambatan operasional', 'Biaya agensi yang mahal'],
+    goals: goalsList.length > 0 ? goalsList : ['Menyederhanakan alur kerja brand', 'Mencapai kemakmuran finansial'],
+    usp: uspList.length > 0 ? uspList : ['Pengintegrasian sistem satu atap otomatis'],
+    positioning: brandId.positioning || brandId.subNiche || biSource.positioning || '',
+    tone_of_voice: toneVoice.tone ? (`${toneVoice.tone}${toneVoice.style ? ' - ' + toneVoice.style : ''}`) : (biSource.tone_of_voice || 'Direct & professional'),
+    offer: offerStr || 'Akses instan produk Forge Ecosystem'
+  };
+  return bi;
+}
 
 interface ProjectSelectorProps {
   projects: Project[];
@@ -30,6 +104,7 @@ interface ProjectSelectorProps {
   onCreateProject: (name: string, bi?: Partial<BrandIntelligence>) => void;
   onDeleteProject: (id: string) => void;
   onImportProjects: (imported: Project[]) => void;
+  onPreviewOffer: (preview: OfferPreview) => void;
 }
 
 export const ProjectSelector: React.FC<ProjectSelectorProps> = ({
@@ -41,6 +116,7 @@ export const ProjectSelector: React.FC<ProjectSelectorProps> = ({
   onCreateProject,
   onDeleteProject,
   onImportProjects,
+  onPreviewOffer,
 }) => {
   const [newProjectName, setNewProjectName] = useState('');
   const [isCreating, setIsCreating] = useState(false);
@@ -116,6 +192,15 @@ export const ProjectSelector: React.FC<ProjectSelectorProps> = ({
     if (isRestoring) return;
     try {
       const parsed = JSON.parse(importJson);
+      if (isOfferHandoff(parsed)) {
+        setIsRestoring(true);
+        if (new TextEncoder().encode(importJson).length > 10 * 1024 * 1024) throw new Error('Handoff melebihi batas 10 MiB.');
+        onPreviewOffer(await readOfferHandoff(parsed));
+        setShowImportModal(false);
+        setImportJson('');
+        setImportError('');
+        return;
+      }
       if (parsed && typeof parsed === 'object' && ('schemaVersion' in parsed || 'appId' in parsed) &&
           ('projects' in parsed || 'products' in parsed)) {
         setIsRestoring(true);
@@ -132,7 +217,21 @@ export const ProjectSelector: React.FC<ProjectSelectorProps> = ({
       // Check if it is a single Brand Intelligence JSON or Projects Array
       if (Array.isArray(parsed)) {
         // Validate array of projects
-        const validated = parsed.filter(p => p.id && p.name && p.brandIntelligence);
+        const validated: Project[] = parsed.map(project => {
+          if (!project || typeof project.id !== 'string' || !project.id.trim() ||
+              typeof project.name !== 'string' || !project.name.trim() ||
+              !project.brandIntelligence || typeof project.brandIntelligence !== 'object' ||
+              Array.isArray(project.brandIntelligence)) {
+            throw new Error('Array mengandung proyek dengan format tidak valid.');
+          }
+          const source = project.brandIntelligence;
+          return {
+            ...project,
+            createdAt: Number.isFinite(project.createdAt) ? project.createdAt : Date.now(),
+            updatedAt: Number.isFinite(project.updatedAt) ? project.updatedAt : Date.now(),
+            brandIntelligence: typeof source.brand_name === 'string' ? source : normalizeLegacyBrand(project, source),
+          };
+        });
         if (validated.length === 0) {
           throw new Error("JSON array tidak memiliki data format Project yang valid.");
         }
@@ -141,76 +240,7 @@ export const ProjectSelector: React.FC<ProjectSelectorProps> = ({
         setImportJson('');
         setImportError('');
       } else if (biSource) {
-        // Complex ALCO Brand Intelligence mapping
-        const brandId = biSource.brandIdentity || {};
-        const audience = biSource.audience || {};
-        const firstOffer = Array.isArray(biSource.offers) && biSource.offers.length > 0 ? biSource.offers[0] : null;
-        const toneVoice = biSource.messaging?.toneOfVoice || {};
-        
-        const projName = parsed.name || biSource.projectInfo?.projectName || brandId.brandName || 'IMPORT PROJECT';
-        const brandName = brandId.brandName || biSource.brand_name || projName;
-        const nicheStr = brandId.niche || brandId.industry || biSource.niche || '';
-        const targetAudStr = audience.primaryAudience || audience.secondaryAudience || parsed.audienceData?.selectedOption?.persona_name || biSource.target_audience || '';
-        
-        let pps: string[] = [];
-        if (Array.isArray(audience.painPoints) && audience.painPoints.length > 0) {
-          pps = audience.painPoints;
-        } else if (Array.isArray(audience.frustrations) && audience.frustrations.length > 0) {
-          pps = audience.frustrations;
-        } else if (Array.isArray(biSource.pain_points) && biSource.pain_points.length > 0) {
-          pps = biSource.pain_points;
-        } else if (typeof audience.painPoints === 'string' && audience.painPoints) {
-          pps = [audience.painPoints];
-        } else {
-          pps = [];
-        }
-
-        let goalsList: string[] = [];
-        const optDesires = parsed.audienceData?.selectedOption?.emotional_triggers || [];
-        if (Array.isArray(audience.desires) && audience.desires.length > 0) {
-          goalsList = audience.desires;
-        } else if (Array.isArray(biSource.goals) && biSource.goals.length > 0) {
-          goalsList = biSource.goals;
-        } else if (optDesires.length > 0) {
-          goalsList = optDesires;
-        } else if (brandId.mission) {
-          goalsList = [brandId.mission];
-        } else {
-          goalsList = [];
-        }
-
-        let uspList: string[] = [];
-        if (brandId.usp) {
-          uspList = [brandId.usp];
-        } else if (Array.isArray(biSource.usp) && biSource.usp.length > 0) {
-          uspList = biSource.usp;
-        } else if (Array.isArray(brandId.brandValues)) {
-          uspList = brandId.brandValues;
-        }
-
-        let offerStr = '';
-        if (firstOffer) {
-          const mainOf = firstOffer.main_offer || '';
-          const pricing = firstOffer.pricing_strategy || '';
-          const bonuses = Array.isArray(firstOffer.bonuses) ? firstOffer.bonuses.join(', ') : '';
-          offerStr = `${mainOf} (${pricing})${bonuses ? ' + Bonus: ' + bonuses : ''}`;
-        } else {
-          offerStr = biSource.offer || '';
-        }
-
-        const bi: BrandIntelligence = {
-          project_name: projName,
-          brand_name: brandName,
-          niche: nicheStr,
-          target_audience: targetAudStr,
-          pain_points: pps.length > 0 ? pps : ['Mengalami hambatan operasional', 'Biaya agensi yang mahal'],
-          goals: goalsList.length > 0 ? goalsList : ['Menyederhanakan alur kerja brand', 'Mencapai kemakmuran finansial'],
-          usp: uspList.length > 0 ? uspList : ['Pengintegrasian sistem satu atap otomatis'],
-          positioning: brandId.positioning || brandId.subNiche || biSource.positioning || '',
-          tone_of_voice: toneVoice.tone ? (`${toneVoice.tone}${toneVoice.style ? ' - ' + toneVoice.style : ''}`) : (biSource.tone_of_voice || 'Direct & professional'),
-          offer: offerStr || 'Akses instan produk Forge Ecosystem'
-        };
-
+        const bi = normalizeLegacyBrand(parsed, biSource);
         onCreateProject(bi.project_name, bi);
         setShowImportModal(false);
         setImportJson('');

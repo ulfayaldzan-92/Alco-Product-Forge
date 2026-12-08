@@ -31,6 +31,7 @@ import {
 import ReactMarkdown from 'react-markdown';
 import { Project, ProductType, Product, AppState } from '../types';
 import { generateContent, generateAudioOverview, generateImage } from '../lib/gemini';
+import { createCompletionHandoff, offerProductTypes } from '../lib/offerHandoff';
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
 
@@ -103,6 +104,8 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
   React.useEffect(() => {
     const suggestedTitle = activeProject.brandIntelligence.offer_blueprint?.product_title || "";
     if (suggestedTitle) setTitleIdea(suggestedTitle);
+    const suggestedType = activeProject.offerHandoff?.productType;
+    if (suggestedType && offerProductTypes.includes(suggestedType)) setProductType(suggestedType);
   }, [activeProject.id]);
 
   const handleGenerate = async () => {
@@ -603,46 +606,19 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
     showNotification('Launch brief tersalin. Lanjutkan produksi di ALCO Creative System atau Auto Motion.', 'success');
   };
 
-  const handleContinueToAds = () => {
-    if (!generatedProduct || !activeProject.sourceCreativeProjectId) {
-      showNotification('Produk ini tidak berasal dari Creative System. Gunakan Salin Brief Launch untuk meneruskan secara manual.', 'info');
-      return;
-    }
-
+  const handleContinueToAds = async () => {
+    if (!generatedProduct) return;
     try {
-      const payload = {
-        blueprint_type: 'product_forge_completion_handoff',
-        schema_version: '1.0.0',
-        source_app: 'alco-product-forge',
-        source_creative_project_id: activeProject.sourceCreativeProjectId,
-        completed_at: new Date().toISOString(),
-        product: {
-          id: generatedProduct.id,
-          title: generatedProduct.title,
-          type: generatedProduct.type,
-          content_ready: Boolean(generatedProduct.content),
-          cover_ready: Boolean(generatedProduct.coverImage),
-          audio_preview_ready: Boolean(generatedProduct.audioUrl),
-          marketing_kit_ready: Boolean(generatedProduct.marketingKit),
-        },
-        offer_blueprint: activeProject.brandIntelligence.offer_blueprint || null,
-        brand_context: {
-          brand_name: activeProject.brandIntelligence.brand_name,
-          niche: activeProject.brandIntelligence.niche,
-          target_audience: activeProject.brandIntelligence.target_audience,
-          offer: activeProject.brandIntelligence.offer,
-        },
-      };
-      const bytes = new TextEncoder().encode(JSON.stringify(payload));
-      let binary = '';
-      bytes.forEach((byte) => { binary += String.fromCharCode(byte); });
-      const handoff = btoa(binary);
-      const baseUrl = localStorage.getItem('alco_creative_system_url') || 'http://localhost:5173/dashboard';
-      window.open(`${baseUrl}${baseUrl.includes('?') ? '&' : '?'}product_handoff=${encodeURIComponent(handoff)}&source=product-forge`, '_blank');
-      showNotification('Produk final dikirim. Lanjutkan ke persiapan iklan di Creative System.', 'success');
+      const raw = await createCompletionHandoff(activeProject, generatedProduct);
+      const url = URL.createObjectURL(new Blob([raw], { type: 'application/json' }));
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = 'alco-forge-to-creative.json';
+      anchor.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showNotification('Unduhan handoff ACS dimulai. Periksa file di folder unduhan.', 'info');
     } catch (error) {
-      console.error(error);
-      showNotification('Gagal mengirim produk final ke Creative System.', 'error');
+      showNotification(error instanceof Error ? error.message : 'Ekspor handoff ACS gagal.', 'error');
     }
   };
 
@@ -1111,7 +1087,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                             className="px-5 py-2.5 bg-purple-600 hover:bg-purple-700 text-white text-[10px] font-bold rounded-lg transition-all flex items-center gap-1 shrink-0"
                           >
                             {activeProject.sourceCreativeProjectId ? <Video className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                            {activeProject.sourceCreativeProjectId ? 'Lanjut Siapkan Iklan' : 'Salin Brief Launch'}
+                            {activeProject.sourceCreativeProjectId ? 'Unduh Handoff ACS' : 'Salin Brief Launch'}
                           </button>
                         </div>
                       </div>
