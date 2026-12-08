@@ -1,7 +1,11 @@
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const { test } = require('node:test');
-const { readOfferHandoff, createCompletionHandoff, offerFingerprint } = require('../src/lib/offerHandoff.ts');
+const { readOfferHandoff, createCompletionHandoff, offerFingerprint, matchOffer } = require('../src/lib/offerHandoff.ts');
+const { APP_ID, createDatabase } = require('../electron/forgeDatabase.cjs');
+const { mkdtemp, rm } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
 
 function wrap(envelope) {
   return { envelope, checksum: createHash('sha256').update(JSON.stringify(envelope)).digest('hex') };
@@ -58,7 +62,7 @@ test('normalizes legacy file, deduplicates aliases and discloses price conflicts
   assert.equal(result.productType, undefined);
 });
 
-test('exports a checksummed completion with exact IDs, correlation and availability only', async () => {
+test('exports completion with exact IDs, availability and the actual offer snapshot', async () => {
   const preview = await readOfferHandoff(wrap(fixture));
   const project = { ...preview.project, id: 'forge-A', offerHandoff: { id: preview.handoffId } };
   const product = { id: 'prod-A', projectId: 'forge-A', title: 'Panduan', type: 'sop', content: 'Private markdown',
@@ -68,8 +72,31 @@ test('exports a checksummed completion with exact IDs, correlation and availabil
   assert.deepEqual(completion.envelope.payload, {
     targetProject: { id: 'ACS:01' }, sourceProject: { id: 'forge-A' },
     product: { id: 'prod-A', title: 'Panduan', type: 'sop' },
+    offerSnapshot: { title: 'Panduan', mainOffer: 'Panduan digital', priceText: 'IDR 79000' },
     readiness: { content: true, cover: true, audioPreview: false, marketingKit: true },
   });
   assert.equal(completion.envelope.correlationId, fixture.handoffId);
   await assert.rejects(createCompletionHandoff(project, { ...product, projectId: 'forge-B' }), /Identitas/);
+});
+
+test('keeps the handoff receipt on disk and distinguishes retry, changed strategy and UUID misuse', async t => {
+  const profile = await mkdtemp(join(tmpdir(), 'apf-handoff-'));
+  t.after(() => rm(profile, { recursive: true, force: true }));
+  const initial = await readOfferHandoff(wrap(fixture));
+  const project = { id: 'forge-A', ...initial.project, offerHandoff: {
+    id: initial.handoffId, checksum: initial.checksum, fingerprint: initial.fingerprint, productType: 'sop',
+  } };
+  const snapshot = { appId: APP_ID, schemaVersion: 1, projects: [project], products: [] };
+  await createDatabase(profile).save(snapshot);
+  const saved = await createDatabase(profile).load(() => assert.fail('Unexpected migration'));
+  assert.deepEqual(saved, snapshot);
+  assert.equal(matchOffer(initial, saved.projects).identical, true);
+  const changed = { ...fixture, payload: { ...fixture.payload, offer: { ...fixture.payload.offer, priceText: 'IDR 99000' } } };
+  assert.equal(matchOffer(await readOfferHandoff(wrap(changed)), saved.projects).uuidConflict, true);
+  changed.handoffId = '22222222-2222-4222-8222-222222222222';
+  const match = matchOffer(await readOfferHandoff(wrap(changed)), saved.projects);
+  assert.equal(match.identical, false);
+  assert.equal(match.uuidConflict, false);
+  assert.deepEqual(match.candidates, [project]);
+  assert.deepEqual(await createDatabase(profile).load(() => []), snapshot);
 });

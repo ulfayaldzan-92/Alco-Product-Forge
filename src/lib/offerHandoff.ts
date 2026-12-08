@@ -17,6 +17,7 @@ async function checksum(value: unknown) {
 }
 
 export interface OfferPreview {
+  fingerprint: string;
   project: Pick<Project, 'name' | 'sourceCreativeProjectId' | 'brandIntelligence'>;
   productType?: ProductType;
   handoffId?: string;
@@ -144,7 +145,7 @@ export async function readOfferHandoff(value: unknown): Promise<OfferPreview> {
   if (!productType) warnings.push('Pilih tipe produk sebelum menerima.');
   if (!list(audience.painPoints).length || !list(audience.goals).length) warnings.push('Pain point atau tujuan audiens belum tersedia.');
   const context = row(payload.context);
-  return {
+  const preview = {
     productType, handoffId, checksum: fileChecksum, warnings, provenance,
     context: [string(context.transformation), string(context.deliveryNotes), ...list(context.deliveryNotes),
       ...list(context.benefits), ...list(context.modulesOrFeatures)].filter(Boolean),
@@ -163,6 +164,7 @@ export async function readOfferHandoff(value: unknown): Promise<OfferPreview> {
       },
     },
   };
+  return { ...preview, fingerprint: await offerFingerprint(preview) };
 }
 
 export async function createCompletionHandoff(project: Project, product: Product) {
@@ -170,6 +172,19 @@ export async function createCompletionHandoff(project: Project, product: Product
       !string(product.title) || !types.has(product.type) || product.projectId !== project.id) {
     throw new Error('Identitas proyek atau produk untuk handoff ACS tidak valid.');
   }
+  const bi = project.brandIntelligence;
+  const offer = bi.offer_blueprint;
+  const offerSnapshot = Object.fromEntries(Object.entries({
+    title: string(offer?.product_title),
+    mainOffer: string(bi.offer),
+    promise: string(offer?.product_promise),
+    mechanism: string(offer?.mechanism_or_solution),
+    priceText: string(offer?.price),
+    bonuses: list(offer?.bonuses),
+    upsell: string(offer?.upsell),
+    guarantee: string(offer?.guarantee),
+    constraints: list(offer?.constraints),
+  }).filter(([, value]) => value.length > 0));
   const envelope = {
     type: 'alco.forge-to-creative', version: '1.0.0', handoffId: crypto.randomUUID(),
     ...(uuid.test(string(project.offerHandoff?.id)) ? { correlationId: project.offerHandoff?.id } : {}),
@@ -177,6 +192,7 @@ export async function createCompletionHandoff(project: Project, product: Product
     payload: {
       targetProject: { id: project.sourceCreativeProjectId }, sourceProject: { id: project.id },
       product: { id: product.id, title: product.title, type: product.type },
+      ...(Object.keys(offerSnapshot).length ? { offerSnapshot } : {}),
       readiness: {
         content: !!string(product.content), cover: !!string(product.coverImage),
         audioPreview: !!string(product.audioUrl), marketingKit: !!string(product.marketingKit),
@@ -190,7 +206,16 @@ export async function createCompletionHandoff(project: Project, product: Product
 
 export const offerProductTypes = [...types] as ProductType[];
 
-export function offerFingerprint(preview: OfferPreview) {
+export function offerFingerprint(preview: Omit<OfferPreview, 'fingerprint'>) {
   return checksum({ project: preview.project, productType: preview.productType, context: preview.context,
-    provenance: preview.provenance });
+    provenance: [...preview.provenance].sort((a, b) => a.field < b.field ? -1 : a.field > b.field ? 1 : 0) });
+}
+
+export function matchOffer(preview: OfferPreview, projects: Project[]) {
+  const candidates = projects.filter(project => project.sourceCreativeProjectId === preview.project.sourceCreativeProjectId);
+  const receipt = preview.handoffId && projects.find(project => project.offerHandoff?.id === preview.handoffId);
+  const uuidConflict = !!receipt && receipt.offerHandoff?.checksum !== preview.checksum;
+  const identical = !uuidConflict && candidates.length === 1 &&
+    candidates[0].offerHandoff?.fingerprint === preview.fingerprint;
+  return { candidates, uuidConflict, identical };
 }

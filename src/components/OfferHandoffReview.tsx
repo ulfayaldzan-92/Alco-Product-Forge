@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import type { ProductType, Project } from '../types';
 import { offerProductTypes, type OfferPreview } from '../lib/offerHandoff';
 
-export function OfferHandoffReview({ preview, projects, uuidConflict, onOpen, onAccept, onCancel }: {
+export function OfferHandoffReview({ preview, projects, uuidConflict, identical, onOpen, onAccept, onCancel }: {
   preview: OfferPreview;
   projects: Project[];
   uuidConflict: boolean;
+  identical: boolean;
   onOpen: (id: string) => void;
   onAccept: (type: ProductType) => Promise<void>;
   onCancel: () => void;
@@ -59,9 +60,22 @@ export function OfferHandoffReview({ preview, projects, uuidConflict, onOpen, on
         <ul>{preview.context.map((item, index) => <li key={index}>{item}</li>)}</ul></details>}
       {uuidConflict && <p role="alert">UUID handoff sudah digunakan untuk isi yang berbeda. Penerimaan dibatalkan.</p>}
       {!uuidConflict && projects.length > 0 && <div className="space-y-2 text-sm">
-        <p>Proyek sumber ini sudah terhubung. Membuka proyek mempertahankan data aktif.</p>
-        {projects.map(project => <button key={project.id} disabled={busy} className="block underline"
-          onClick={() => onOpen(project.id)}>Buka {project.name} ({project.id})</button>)}
+        <p>{identical ? 'Snapshot identik sudah tersimpan.' :
+          'Snapshot berubah atau proyek sumber memiliki beberapa kandidat. Periksa strategi aktif sebelum membuka proyek.'}</p>
+        {projects.map(project => {
+          const current = project.brandIntelligence;
+          return <div key={project.id} className="rounded border border-[var(--border)] p-2">
+            {!identical && <dl>
+              <dt>Brand dan audiens aktif</dt><dd>{current.brand_name} · {current.target_audience}</dd>
+              <dt>Positioning aktif</dt><dd>{current.positioning || 'Belum tersedia'}</dd>
+              <dt>Penawaran dan harga aktif</dt><dd>{current.offer} · {current.offer_blueprint?.price || 'Belum tersedia'}</dd>
+              <dt>Janji aktif</dt><dd>{current.offer_blueprint?.product_promise || 'Belum tersedia'}</dd>
+            </dl>}
+            <button disabled={busy} className="block underline" onClick={() => onOpen(project.id)}>
+              Buka {project.name} ({project.id})
+            </button>
+          </div>;
+        })}
       </div>}
       {!uuidConflict && projects.length === 0 && <label className="block text-sm">Tipe produk
         <select value={type} disabled={busy} onChange={event => setType(event.target.value as ProductType | '')}

@@ -32,7 +32,7 @@ import { INITIAL_PROJECTS } from './data/initialData';
 import { Sidebar } from './components/Sidebar';
 import { desktopDatabase, makeBackup, mergeDatabase, restoreWebDatabase, type ForgeBackup } from './lib/forgeBackup';
 import { OfferHandoffReview } from './components/OfferHandoffReview';
-import { readOfferHandoff, offerFingerprint, type OfferPreview } from './lib/offerHandoff';
+import { readOfferHandoff, matchOffer, type OfferPreview } from './lib/offerHandoff';
 import { ProjectSelector } from './components/ProjectSelector';
 import { LocalBackupPanel } from './components/LocalBackupPanel';
 import { BrandIntelligencePanel } from './components/BrandIntelligencePanel';
@@ -391,14 +391,7 @@ export default function App() {
     }).then(setOfferPreview).catch(error => showNotification(error.message, 'error'));
   }, [isHydrated]);
 
-  const sameHandoff = offerPreview?.handoffId
-    ? projects.find(project => project.offerHandoff?.id === offerPreview.handoffId)
-    : undefined;
-  const reusedHandoffId = !!sameHandoff?.offerHandoff?.checksum &&
-    sameHandoff.offerHandoff.checksum !== offerPreview?.checksum;
-  const matchingOfferProjects = offerPreview
-    ? projects.filter(project => project.sourceCreativeProjectId === offerPreview.project.sourceCreativeProjectId)
-    : [];
+  const offerMatch = offerPreview && matchOffer(offerPreview, projects);
 
   const openOfferProject = (id: string) => {
     setSelectedProjectId(id);
@@ -407,9 +400,11 @@ export default function App() {
   };
 
   const acceptOffer = async (type: ProductType) => {
-    if (!offerPreview) return;
-    const fingerprint = await offerFingerprint(offerPreview);
-    if (reusedHandoffId || sameHandoff || matchingOfferProjects.length) throw new Error('Proyek sumber atau UUID handoff sudah terhubung.');
+    if (!offerPreview || !offerMatch) return;
+    if (offerMatch.uuidConflict || offerMatch.candidates.length) throw new Error('Proyek sumber atau UUID handoff sudah terhubung.');
+    if (restoringDesktop || (desktopDatabase && pendingDesktopWrites.current > 0)) {
+      throw new Error('Penyimpanan masih berlangsung. Tunggu sebentar lalu coba lagi.');
+    }
     const project: Project = {
       ...offerPreview.project,
       id: crypto.randomUUID(),
@@ -418,11 +413,39 @@ export default function App() {
       offerHandoff: {
         ...(offerPreview.handoffId ? { id: offerPreview.handoffId } : {}),
         ...(offerPreview.checksum ? { checksum: offerPreview.checksum } : {}),
-        fingerprint, productType: type,
+        fingerprint: offerPreview.fingerprint, productType: type,
       },
     };
+    const next = makeBackup([project, ...projects], products);
+    const expected = JSON.stringify(project);
+    if (desktopDatabase) {
+      setRestoringDesktop(true);
+      try {
+        // The existing desktop save reads back the written bytes before resolving.
+        const saved = await desktopDatabase.saveDatabase(next);
+        if (JSON.stringify(saved.projects.find(candidate => candidate.id === project.id)) !== expected) {
+          throw new Error('Metadata handoff belum terverifikasi. Buka ulang aplikasi sebelum mencoba lagi.');
+        }
+        const raw = JSON.stringify(saved);
+        savedDesktopState.current = raw;
+        setLastVerifiedDesktopState(raw);
+      } finally {
+        setRestoringDesktop(false);
+      }
+    } else {
+      const key = 'alco_forge_projects_v2';
+      const before = localStorage.getItem(key);
+      const raw = JSON.stringify(next.projects);
+      localStorage.setItem(key, raw);
+      if (localStorage.getItem(key) !== raw) {
+        if (before === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, before);
+        throw new Error('Metadata handoff tidak dapat diverifikasi.');
+      }
+    }
     setProjects(previous => [project, ...previous]);
     openOfferProject(project.id);
+    showNotification('Offer ACS tersimpan dan terverifikasi.', 'success');
   };
 
   const waitWithCountdown = (seconds: number, message: string): Promise<void> => {
@@ -672,7 +695,8 @@ export default function App() {
             onImportProjects={handleImportProjects}
             onPreviewOffer={setOfferPreview}
           />
-          {offerPreview && <OfferHandoffReview preview={offerPreview} projects={matchingOfferProjects} uuidConflict={reusedHandoffId}
+          {offerPreview && offerMatch && <OfferHandoffReview preview={offerPreview} projects={offerMatch.candidates}
+            uuidConflict={offerMatch.uuidConflict} identical={offerMatch.identical}
             onOpen={openOfferProject} onAccept={acceptOffer} onCancel={() => setOfferPreview(null)} />}
           {desktopDatabase && <LocalBackupPanel projectId={selectedProjectId} onRestore={restoreLocalBackup}
             isSaved={!storageError && desktopState === lastVerifiedDesktopState} />}
