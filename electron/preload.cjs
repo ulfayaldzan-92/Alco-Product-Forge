@@ -2,6 +2,11 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('alcoProductForge', {
   platform: process.platform,
+  loadDatabase: () => ipcRenderer.invoke('forge:database-load'),
+  saveDatabase: (data) => ipcRenderer.invoke('forge:database-save', data),
+  backupFolder: (action) => ipcRenderer.invoke('forge:backup-folder', action),
+  saveBackup: (kind, projectId) => ipcRenderer.invoke('forge:backup-save', kind, projectId),
+  restoreBackup: (expected) => ipcRenderer.invoke('forge:backup-restore', expected),
   getDeviceId: () => ipcRenderer.invoke('alco:get-device-id'),
   getStoredLicense: () => ipcRenderer.invoke('alco:get-license'),
   saveLicense: (licenseCode) => ipcRenderer.invoke('alco:save-license', { licenseCode }),

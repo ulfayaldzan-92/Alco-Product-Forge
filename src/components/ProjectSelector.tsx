@@ -18,10 +18,13 @@ import {
   Copy,
   Settings
 } from 'lucide-react';
-import { Project, BrandIntelligence } from '../types';
+import { Project, Product, BrandIntelligence } from '../types';
+import { desktopDatabase, makeBackup, parseBackup } from '../lib/forgeBackup';
 
 interface ProjectSelectorProps {
   projects: Project[];
+  products: Product[];
+  onImportDatabase: (backup: ReturnType<typeof parseBackup>) => Promise<boolean>;
   selectedProjectId: string | null;
   onSelectProject: (id: string) => void;
   onCreateProject: (name: string, bi?: Partial<BrandIntelligence>) => void;
@@ -31,6 +34,8 @@ interface ProjectSelectorProps {
 
 export const ProjectSelector: React.FC<ProjectSelectorProps> = ({
   projects,
+  products,
+  onImportDatabase,
   selectedProjectId,
   onSelectProject,
   onCreateProject,
@@ -42,12 +47,17 @@ export const ProjectSelector: React.FC<ProjectSelectorProps> = ({
   const [showImportModal, setShowImportModal] = useState(false);
   const [importJson, setImportJson] = useState('');
   const [importError, setImportError] = useState('');
+  const [isRestoring, setIsRestoring] = useState(false);
   const [copiedNotification, setCopiedNotification] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
 
   const activeProject = projects.find(p => p.id === selectedProjectId);
 
   const handleFileImport = (file: File) => {
+    if (file.size > 128 * 1024 * 1024) {
+      setImportError('File backup melebihi batas 128 MiB.');
+      return;
+    }
     const reader = new FileReader();
     reader.onload = (e) => {
       const text = e.target?.result as string;
@@ -92,18 +102,29 @@ export const ProjectSelector: React.FC<ProjectSelectorProps> = ({
   };
 
   const handleExportAll = () => {
-    const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(projects, null, 2));
+    const dataStr = URL.createObjectURL(new Blob([JSON.stringify(makeBackup(projects, products))], { type: "application/json" }));
     const downloadAnchor = document.createElement('a');
     downloadAnchor.setAttribute("href", dataStr);
-    downloadAnchor.setAttribute("download", `ALCO_Product_Forge_Projects_${Date.now()}.json`);
+    downloadAnchor.setAttribute("download", `ALCO_Product_Forge_Database_${Date.now()}.json`);
     document.body.appendChild(downloadAnchor);
     downloadAnchor.click();
     downloadAnchor.remove();
+    setTimeout(() => URL.revokeObjectURL(dataStr), 1000);
   };
 
-  const handleJsonImport = () => {
+  const handleJsonImport = async () => {
+    if (isRestoring) return;
     try {
       const parsed = JSON.parse(importJson);
+      if (parsed && typeof parsed === 'object' && ('schemaVersion' in parsed || 'appId' in parsed) &&
+          ('projects' in parsed || 'products' in parsed)) {
+        setIsRestoring(true);
+        if (!await onImportDatabase(parseBackup(parsed))) return;
+        setShowImportModal(false);
+        setImportJson('');
+        setImportError('');
+        return;
+      }
       
       // Resolve BI data container
       const biSource = parsed.brandIntelligence ? parsed.brandIntelligence : (parsed.brandIdentity ? parsed : null);
@@ -217,6 +238,8 @@ export const ProjectSelector: React.FC<ProjectSelectorProps> = ({
       }
     } catch (err: any) {
       setImportError(err.message || 'Gagal membaca JSON. Pastikan format valid.');
+    } finally {
+      setIsRestoring(false);
     }
   };
 
@@ -298,14 +321,14 @@ export const ProjectSelector: React.FC<ProjectSelectorProps> = ({
             Import Brand Intelligence (JSON)
           </button>
 
-          <button
+          {!desktopDatabase && <button
             onClick={handleExportAll}
             className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[var(--surface2)] text-[var(--text)] hover:bg-[var(--surface3)] border border-[var(--border)] rounded-xl transition-all"
             title="Export semua data project saat ini"
           >
             <Download className="w-3.5 h-3.5 text-[var(--success)]" />
             Backup Database
-          </button>
+          </button>}
 
           {activeProject && projects.length > 1 && (
             <button
@@ -462,7 +485,7 @@ export const ProjectSelector: React.FC<ProjectSelectorProps> = ({
                   </button>
                   <button
                     onClick={handleJsonImport}
-                    disabled={!importJson.trim()}
+                    disabled={isRestoring || !importJson.trim()}
                     className="px-4 py-2 bg-[var(--accent)] disabled:bg-[var(--border)] text-white text-xs font-bold rounded-xl hover:opacity-90 transition-all flex items-center gap-1"
                   >
                     <Check className="w-3.5 h-3.5" />

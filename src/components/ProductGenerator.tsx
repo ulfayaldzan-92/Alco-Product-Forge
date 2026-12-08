@@ -390,13 +390,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
       const base64 = await generateAudioOverview(generatedProduct.content.substring(0, 3000));
       updateApiTimestamp();
       if (base64) {
-        const binary = atob(base64);
-        const bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i++) {
-          bytes[i] = binary.charCodeAt(i);
-        }
-        const blob = new Blob([bytes], { type: 'audio/mp3' });
-        const url = URL.createObjectURL(blob);
+        const url = 'data:audio/mp3;base64,' + base64;
         const updated = { ...generatedProduct, audioUrl: url };
         setGeneratedProduct(updated);
         onSaveNewProduct(updated);

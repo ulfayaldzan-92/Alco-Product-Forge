@@ -1,4 +1,4 @@
-const { app, BrowserWindow, shell, ipcMain } = require('electron');
+const { app, BrowserWindow, shell, ipcMain, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -6,7 +6,79 @@ const os = require('os');
 const crypto = require('crypto');
 const { execSync } = require('child_process');
 
+const { createDatabase } = require('./forgeDatabase.cjs');
+const { discoverLegacy } = require('./forgeLegacyStorage.cjs');
+const { createLocalBackup } = require('./forgeLocalBackup.cjs');
 let staticServer = null;
+let mainWindow;
+let mainOrigin;
+let database;
+let localBackup;
+let quitting = false;
+
+function authorizeStorage(event) {
+  if (quitting || !mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents ||
+      !event.senderFrame || event.senderFrame !== mainWindow.webContents.mainFrame ||
+      new URL(event.senderFrame.url).origin !== mainOrigin) {
+    throw new Error('Akses database Product Forge ditolak.');
+  }
+}
+ipcMain.handle('forge:database-load', (event) => {
+  authorizeStorage(event);
+  return database.load(() => discoverLegacy(BrowserWindow, event.sender.session, mainOrigin));
+});
+ipcMain.handle('forge:database-save', (event, data) => {
+  authorizeStorage(event);
+  return database.save(data);
+});
+
+ipcMain.handle('forge:backup-folder', async (event, action) => {
+  authorizeStorage(event);
+  if (action === 'inspect') return localBackup.inspect();
+  if (action === 'open') return localBackup.open();
+  if (action === 'recreate') {
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'warning', buttons: ['Batal', 'Buat Ulang'], defaultId: 0, cancelId: 0,
+      message: 'Buat ulang folder backup yang hilang?',
+      detail: 'Pembuatan ulang folder tidak mengembalikan file cadangan lama.',
+    });
+    if (response === 1) {
+      authorizeStorage(event);
+      return localBackup.recreate();
+    }
+    return null;
+  }
+  throw new Error('Tindakan folder backup tidak valid.');
+});
+
+ipcMain.handle('forge:backup-save', async (event, kind, projectId) => {
+  authorizeStorage(event);
+  const data = await database.load(async () => []);
+  if (!data) throw new Error('Database belum tersimpan.');
+  authorizeStorage(event);
+  return localBackup.save(kind, data, projectId);
+});
+
+ipcMain.handle('forge:backup-restore', async (event, expected) => {
+  authorizeStorage(event);
+  const selected = await dialog.showOpenDialog(mainWindow, {
+    properties: ['openFile'], filters: [{ name: 'Backup Product Forge', extensions: ['json'] }],
+  });
+  if (selected.canceled) return null;
+  authorizeStorage(event);
+  const backup = await localBackup.read(selected.filePaths[0]);
+  const name = backup.kind === 'project' ? 'Backup Proyek' :
+    backup.kind === 'full' ? 'Backup Keseluruhan Data' : 'Backup JSON lama tanpa checksum';
+  const created = backup.createdAt ? 'Dibuat ' + new Date(backup.createdAt).toLocaleString('id-ID') + '. ' : '';
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: 'question', buttons: ['Batal', 'Gabungkan Data'], defaultId: 0, cancelId: 0,
+    message: name + ' · ' + path.basename(selected.filePaths[0]),
+    detail: `${created}${backup.data.projects.length} proyek dan ${backup.data.products.length} produk akan digabungkan. Data aktif dengan ID yang sama dan isi berbeda akan membatalkan restore. Lisensi dan konfigurasi keamanan tetap tersimpan.`,
+  });
+  if (response !== 1) return null;
+  authorizeStorage(event);
+  return database.restore(backup.data, expected);
+});
 
 // ============================================================
 // ALCO APP STANDARD v2.2: Device Identity Protocol
@@ -211,7 +283,7 @@ function isValidExternalUrl(rawUrl) {
 }
 
 function createWindow() {
-  const mainWindow = new BrowserWindow({
+  mainWindow = new BrowserWindow({
     title: 'ALCO Product Forge',
     width: 1200,
     height: 820,
@@ -231,10 +303,14 @@ function createWindow() {
   const isDev = !app.isPackaged && process.env.NODE_ENV !== 'production';
   if (isDev) {
     const devUrl = process.env.VITE_DEV_SERVER_URL || process.env.ELECTRON_START_URL || 'http://127.0.0.1:3103';
+    mainOrigin = new URL(devUrl).origin;
     mainWindow.loadURL(devUrl);
   } else {
     serveProductionApp()
-      .then((port) => mainWindow.loadURL(`http://127.0.0.1:${port}`))
+      .then((port) => {
+        mainOrigin = 'http://127.0.0.1:' + port;
+        return mainWindow.loadURL(mainOrigin);
+      })
       .catch((error) => console.error('[Electron] Failed to start local Product Forge server:', error));
   }
 
@@ -253,7 +329,17 @@ function createWindow() {
   });
 }
 
-app.whenReady().then(() => {
+if (!app.requestSingleInstanceLock()) app.quit();
+else app.whenReady().then(() => {
+  database = createDatabase(app.getPath('userData'));
+  localBackup = createLocalBackup({
+    documents: app.getPath('documents'), userData: app.getPath('userData'), openPath: shell.openPath,
+  });
+  app.on('second-instance', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  });
   console.log('[ALCO Runtime] Starting ALCO Product Forge, AppId: alco-product-forge');
   createWindow();
 
@@ -265,7 +351,13 @@ app.whenReady().then(() => {
 });
 
 // Graceful shutdown (Section 22)
-app.on('before-quit', () => {
+app.on('before-quit', (event) => {
+  if (database && !quitting) {
+    event.preventDefault();
+    quitting = true;
+    Promise.all([database.drain(), localBackup.drain()]).finally(() => app.quit());
+    return;
+  }
   if (staticServer) {
     try {
       staticServer.close();

@@ -30,7 +30,9 @@ import {
 import { Project, BrandIntelligence, Product, AppState, ProductType } from './types';
 import { INITIAL_PROJECTS } from './data/initialData';
 import { Sidebar } from './components/Sidebar';
+import { desktopDatabase, makeBackup, mergeDatabase, restoreWebDatabase, type ForgeBackup } from './lib/forgeBackup';
 import { ProjectSelector } from './components/ProjectSelector';
+import { LocalBackupPanel } from './components/LocalBackupPanel';
 import { BrandIntelligencePanel } from './components/BrandIntelligencePanel';
 import { ProductGenerator } from './components/ProductGenerator';
 import { ProductFamilyGenerator } from './components/ProductFamilyGenerator';
@@ -161,6 +163,14 @@ export default function App() {
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>('aladzan-corpora');
   const [products, setProducts] = useState<Product[]>([]);
   const [isHydrated, setIsHydrated] = useState(false);
+  const [storageError, setStorageError] = useState('');
+  const [retryStorage, setRetryStorage] = useState(0);
+  const savedDesktopState = React.useRef('');
+  const pendingDesktopWrites = React.useRef(0);
+  const [lastVerifiedDesktopState, setLastVerifiedDesktopState] = useState('');
+  const [restoringDesktop, setRestoringDesktop] = useState(false);
+  const desktopState = React.useMemo(() => desktopDatabase ? JSON.stringify(makeBackup(projects, products)) : '',
+    [projects, products]);
   const [showApiSetup, setShowApiSetup] = useState(false);
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [hasApiKey, setHasApiKey] = useState(false);
@@ -220,22 +230,38 @@ export default function App() {
 
   // Load from database (localStorage)
   useEffect(() => {
-    const savedProjects = localStorage.getItem('alco_forge_projects_v2');
-    if (savedProjects) {
-      try {
-        setProjects(JSON.parse(savedProjects));
-      } catch (e) {
-        console.error('Failed to load projects from DB', e);
+    let cancelled = false;
+    if (desktopDatabase) {
+      desktopDatabase.loadDatabase().then(data => {
+        if (cancelled) return;
+        const initial = data ?? makeBackup(INITIAL_PROJECTS, []);
+        savedDesktopState.current = data ? JSON.stringify(data) : '';
+        setLastVerifiedDesktopState(savedDesktopState.current);
+        setProjects(initial.projects);
+        setProducts(initial.products);
+        setIsHydrated(true);
+      }).catch(error => {
+        if (!cancelled) setStorageError(String(error.message || error));
+      });
+    } else {
+      const savedProjects = localStorage.getItem('alco_forge_projects_v2');
+      if (savedProjects) {
+        try {
+          setProjects(JSON.parse(savedProjects));
+        } catch (e) {
+          console.error('Failed to load projects from DB', e);
+        }
       }
-    }
 
-    const savedProducts = localStorage.getItem('alco_forge_products_v2');
-    if (savedProducts) {
-      try {
-        setProducts(JSON.parse(savedProducts));
-      } catch (e) {
-        console.error('Failed to load products from DB', e);
+      const savedProducts = localStorage.getItem('alco_forge_products_v2');
+      if (savedProducts) {
+        try {
+          setProducts(JSON.parse(savedProducts));
+        } catch (e) {
+          console.error('Failed to load products from DB', e);
+        }
       }
+      setIsHydrated(true);
     }
 
     const savedTheme = localStorage.getItem('alco_theme');
@@ -266,20 +292,72 @@ export default function App() {
     };
     initLicense();
 
-    setIsHydrated(true);
+    return () => { cancelled = true; };
   }, []);
 
   // Persist DB Projects
   useEffect(() => {
-    if (!isHydrated) return;
+    if (!isHydrated || desktopDatabase) return;
     localStorage.setItem('alco_forge_projects_v2', JSON.stringify(projects));
   }, [projects, isHydrated]);
 
   // Persist DB Products
   useEffect(() => {
-    if (!isHydrated) return;
+    if (!isHydrated || desktopDatabase) return;
     localStorage.setItem('alco_forge_products_v2', JSON.stringify(products));
   }, [products, isHydrated]);
+
+  useEffect(() => {
+    if (!isHydrated || !desktopDatabase || restoringDesktop) return;
+    const data = makeBackup(projects, products);
+    const raw = JSON.stringify(data);
+    if (pendingDesktopWrites.current === 0 && savedDesktopState.current === raw) {
+      setStorageError('');
+      return;
+    }
+    let current = true;
+    pendingDesktopWrites.current += 1;
+    desktopDatabase.saveDatabase(data).then(() => {
+      savedDesktopState.current = raw;
+      setLastVerifiedDesktopState(raw);
+      if (current) setStorageError('');
+    }).catch(error => {
+      if (current) setStorageError(String(error.message || error));
+    }).finally(() => { pendingDesktopWrites.current -= 1; });
+    return () => { current = false; };
+  }, [projects, products, isHydrated, retryStorage, restoringDesktop]);
+
+  const restoreDatabase = async (backup: ForgeBackup) => {
+    if (desktopDatabase) throw new Error('Gunakan Restore di panel Backup Lokal untuk file backup.');
+    if (!window.confirm('Gabungkan ' + backup.projects.length + ' proyek dan ' +
+      backup.products.length + ' produk dari backup?')) return false;
+    const merged = mergeDatabase(makeBackup(projects, products), backup);
+    restoreWebDatabase(localStorage, merged);
+    setProjects(merged.projects);
+    setProducts(merged.products);
+    return true;
+  };
+
+  const restoreLocalBackup = async () => {
+    if (!desktopDatabase) return false;
+    const before = makeBackup(projects, products);
+    setRestoringDesktop(true);
+    try {
+      const restored = await desktopDatabase.restoreBackup(before);
+      if (!restored) return false;
+      savedDesktopState.current = JSON.stringify(restored);
+      setLastVerifiedDesktopState(savedDesktopState.current);
+      function addRestoredRows<T extends { id: string }>(current: T[], previous: T[], verified: T[]) {
+        const ids = new Set([...previous, ...current].map(row => row.id));
+        return [...current, ...verified.filter(row => !ids.has(row.id))];
+      }
+      setProjects(current => addRestoredRows(current, before.projects, restored.projects));
+      setProducts(current => addRestoredRows(current, before.products, restored.products));
+      return true;
+    } finally {
+      setRestoringDesktop(false);
+    }
+  };
 
   // Handle active theme changes
   useEffect(() => {
@@ -500,6 +578,11 @@ export default function App() {
 
   const activeProject = projects.find(p => p.id === selectedProjectId);
 
+  if (!isHydrated) return <main className="p-6" role="status">
+    {storageError || 'Memuat database Product Forge…'}
+    {storageError && <button className="ml-2 underline" onClick={() => window.location.reload()}>Coba lagi</button>}
+  </main>;
+
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg)] text-[var(--text)] font-sans antialiased selection:bg-[var(--accent)] selection:text-white">
       
@@ -599,7 +682,13 @@ export default function App() {
         {/* Main Workspace Area (Scrollable Section 7) */}
         <main className="flex-1 overflow-y-auto px-4 sm:px-8 py-6 space-y-6">
           {/* Project Selector Component always exposed as dashboard anchor */}
+          {storageError && <div role="alert" className="p-3 text-red-600">
+            Perubahan belum tersimpan. {storageError}
+            <button className="ml-2 underline" onClick={() => setRetryStorage(value => value + 1)}>Coba simpan lagi</button>
+          </div>}
           <ProjectSelector
+            products={products}
+            onImportDatabase={restoreDatabase}
             projects={projects}
             selectedProjectId={selectedProjectId}
             onSelectProject={handleSelectProject}
@@ -607,6 +696,8 @@ export default function App() {
             onDeleteProject={handleDeleteProject}
             onImportProjects={handleImportProjects}
           />
+          {desktopDatabase && <LocalBackupPanel projectId={selectedProjectId} onRestore={restoreLocalBackup}
+            isSaved={!storageError && desktopState === lastVerifiedDesktopState} />}
 
           {activeProject ? (
             <div className="pt-2">
