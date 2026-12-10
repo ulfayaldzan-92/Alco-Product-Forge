@@ -1,6 +1,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
+const { createServer } = require('node:net');
 const { setTimeout: delay } = require('node:timers/promises');
 
 const markerName = '.alco-project.json';
@@ -75,13 +76,70 @@ async function publishMarker(folder, id, io) {
   } finally { await io.unlink(temp); }
 }
 
-async function acquireLock(lockPath, io) {
+async function acquireLegacyLock(lockPath, io) {
   for (let attempt = 0; attempt < 12; attempt++) {
-    try { return await io.open(lockPath, 'wx'); }
+    try {
+      const lock = await io.open(lockPath, 'wx');
+      return async () => { try { await lock.close(); } finally { await io.unlink(lockPath); } };
+    }
     catch (error) { if (error.code !== 'EEXIST') throw error; }
     await delay(50);
   }
   throw hold('Resolver proyek sedang digunakan atau menunggu pemulihan.');
+}
+
+const recoverableLock = 'alco-project-output-windows-pipe-v1\n';
+
+async function acquireLock(lockPath, io) {
+  if (process.platform !== 'win32') return acquireLegacyLock(lockPath, io);
+  const key = createHash('sha256').update(lockPath.toLowerCase()).digest('hex');
+  const pipe = '\\\\.\\pipe\\alco-project-output-' + key;
+  let server;
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const candidate = createServer(socket => socket.destroy());
+    try {
+      await new Promise((resolve, reject) => {
+        candidate.once('error', reject);
+        candidate.listen({ path: pipe, exclusive: true }, resolve);
+      });
+      server = candidate;
+      break;
+    } catch (error) {
+      if (error.code !== 'EADDRINUSE') throw error;
+      await delay(50);
+    }
+  }
+  if (!server) throw hold('Resolver proyek sedang digunakan.');
+  const closePipe = () => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  try {
+    const stat = await statIfPresent(lockPath, io);
+    if (stat) {
+      // Only the exclusive pipe owner can recover our lock. Legacy locks have no owner proof.
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== Buffer.byteLength(recoverableLock) ||
+          !samePath(await io.realpath(lockPath), lockPath) ||
+          await io.readFile(lockPath, 'utf8') !== recoverableLock) {
+        throw hold('Lock resolver lama atau tidak dikenal memerlukan pemeriksaan.');
+      }
+      await io.unlink(lockPath);
+    }
+    const temporary = lockPath + '.' + randomUUID() + '.tmp';
+    const file = await io.open(temporary, 'wx');
+    try {
+      try {
+        await file.writeFile(recoverableLock);
+        await file.sync();
+      } finally { await file.close(); }
+      try { await io.link(temporary, lockPath); }
+      catch (error) {
+        if (error.code === 'EEXIST') throw hold('Resolver proyek sedang digunakan.');
+        throw error;
+      }
+    } finally { await io.unlink(temporary); }
+    return async () => { try { await io.unlink(lockPath); } finally { await closePipe(); } };
+  } catch (error) {
+    await closePipe();
+    throw error;
+  }
 }
 
 function createProjectOutput({ documents, io = fs }) {
@@ -99,7 +157,7 @@ function createProjectOutput({ documents, io = fs }) {
     const root = base && await childDirectory(base, 'Projects', io, create);
     if (!root) throw hold('Root output proyek tidak ditemukan.');
     const lockPath = path.join(root, '.alco-' + id + '.lock');
-    const lock = await acquireLock(lockPath, io);
+    const release = await acquireLock(lockPath, io);
     try {
       const candidates = [label, suffix, binding].filter(Boolean);
       const matches = [];
@@ -147,7 +205,7 @@ function createProjectOutput({ documents, io = fs }) {
       if (!location) throw hold('Folder kategori tidak ditemukan.');
       return { location, binding: path.basename(folder) };
     } finally {
-      try { await lock.close(); } finally { await io.unlink(lockPath); }
+      await release();
     }
   };
 }
