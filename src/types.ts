@@ -42,6 +42,7 @@ export interface Project {
   sourceCreativeProjectId?: string;
   ecosystemProjectId?: string;
   projectOutputBinding?: string;
+  productionWorkspace?: Workspace;
   offerHandoff?: { id?: string; checksum?: string; fingerprint: string; productType: ProductType };
   brandIntelligence: BrandIntelligence;
   createdAt: number;
@@ -93,3 +94,4 @@ export interface AppState {
   notification: { message: string; type: 'success' | 'error' | 'info' } | null;
   countdownData: { seconds: number; message: string; onComplete: () => void } | null;
 }
+import type { Workspace } from './lib/productionWorkspace';

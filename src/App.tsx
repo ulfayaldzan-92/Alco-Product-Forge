@@ -37,6 +37,8 @@ import { ProjectSelector } from './components/ProjectSelector';
 import { LocalBackupPanel } from './components/LocalBackupPanel';
 import { BrandIntelligencePanel } from './components/BrandIntelligencePanel';
 import { ProductGenerator } from './components/ProductGenerator';
+import { ProductionWorkspacePanel, type CommitProduction, type ProductionSelection } from './components/ProductionWorkspacePanel';
+import { invariant, canonical } from './lib/productionWire';
 import { ProductFamilyGenerator } from './components/ProductFamilyGenerator';
 import { ProductLibrary } from './components/ProductLibrary';
 import { AlcoLicenseModal } from './components/AlcoLicenseModal';
@@ -156,6 +158,41 @@ export default function App() {
   const projectOutputBusy = React.useRef(false);
   const [lastVerifiedDesktopState, setLastVerifiedDesktopState] = useState('');
   const [restoringDesktop, setRestoringDesktop] = useState(false);
+  const [productionSelection, setProductionSelection] = useState<ProductionSelection | null>(null);
+  const productionBusy = React.useRef(false);
+  const latestProductionState = React.useRef({ projects, products, restoringDesktop });
+  latestProductionState.current = { projects, products, restoringDesktop };
+  const commitProduction: CommitProduction = async prepare => {
+    const state = latestProductionState.current;
+    invariant(!state.restoringDesktop && !productionBusy.current && !pendingDesktopWrites.current,
+      "Tunggu penyimpanan workspace selesai.");
+    productionBusy.current = true;
+    setRestoringDesktop(true);
+    try {
+      const before = makeBackup(state.projects, state.products);
+      if (desktopDatabase) invariant(savedDesktopState.current === JSON.stringify(before), "Workspace belum tersimpan.");
+      const next = await prepare(before);
+      invariant(latestProductionState.current.projects === state.projects && latestProductionState.current.products === state.products,
+        "Workspace berubah selama operasi. Coba kembali.");
+      let saved = next;
+      if (desktopDatabase) {
+        saved = await desktopDatabase.saveDatabase(next);
+        invariant(canonical(saved) === canonical(next), "Readback workspace produksi tidak cocok.");
+        savedDesktopState.current = JSON.stringify(saved);
+        setLastVerifiedDesktopState(savedDesktopState.current);
+      } else {
+        restoreWebDatabase(localStorage, next);
+        invariant(localStorage.getItem("alco_forge_projects_v2") === JSON.stringify(next.projects) &&
+          localStorage.getItem("alco_forge_products_v2") === JSON.stringify(next.products), "Readback workspace produksi tidak cocok.");
+      }
+      setProjects(saved.projects);
+      setProducts(saved.products);
+      return saved;
+    } finally {
+      productionBusy.current = false;
+      setRestoringDesktop(false);
+    }
+  };
   const desktopState = React.useMemo(() => desktopDatabase ? JSON.stringify(makeBackup(projects, products)) : '',
     [projects, products]);
   const [showApiSetup, setShowApiSetup] = useState(false);
@@ -316,6 +353,7 @@ export default function App() {
   }, [projects, products, isHydrated, retryStorage, restoringDesktop]);
 
   const restoreDatabase = async (backup: ForgeBackup) => {
+    if (productionBusy.current) throw new Error("Tunggu penyimpanan workspace produksi selesai.");
     if (desktopDatabase) throw new Error('Gunakan Restore di panel Backup Lokal untuk file backup.');
     if (!window.confirm('Gabungkan ' + backup.projects.length + ' proyek dan ' +
       backup.products.length + ' produk dari backup?')) return false;
@@ -327,7 +365,7 @@ export default function App() {
   };
 
   const restoreLocalBackup = async () => {
-    if (!desktopDatabase) return false;
+    if (!desktopDatabase || productionBusy.current) return false;
     const before = makeBackup(projects, products);
     setRestoringDesktop(true);
     try {
@@ -403,7 +441,7 @@ export default function App() {
   const acceptOffer = async (type: ProductType) => {
     if (!offerPreview || !offerMatch) return;
     if (offerMatch.uuidConflict || offerMatch.candidates.length) throw new Error('Proyek sumber atau UUID handoff sudah terhubung.');
-    if (restoringDesktop || (desktopDatabase && pendingDesktopWrites.current > 0)) {
+    if (restoringDesktop || productionBusy.current || (desktopDatabase && pendingDesktopWrites.current > 0)) {
       throw new Error('Penyimpanan masih berlangsung. Tunggu sebentar lalu coba lagi.');
     }
     const project: Project = {
@@ -473,12 +511,19 @@ export default function App() {
   };
 
   // CRUD Projects operations
+  const productionWriteBlocked = () => {
+    if (!productionBusy.current) return false;
+    showNotification("Tunggu penyimpanan workspace produksi selesai.", "info");
+    return true;
+  };
+
   const handleSelectProject = (id: string) => {
     setSelectedProjectId(id);
     showNotification(`Masuk ke area project: ${id.replace(/-/g, ' ').toUpperCase()}`, 'info');
   };
 
   const handleCreateProject = (name: string, bi?: Partial<BrandIntelligence>) => {
+    if (productionWriteBlocked()) return;
     const formattedId = name.toLowerCase().replace(/\s+/g, '-');
     const existing = projects.find(p => p.id === formattedId);
     if (existing) {
@@ -514,6 +559,7 @@ export default function App() {
   };
 
   const handleDeleteProject = (id: string) => {
+    if (productionWriteBlocked()) return;
     const nextList = projects.filter(p => p.id !== id);
     setProjects(nextList);
     // Delete all linked products as well cascade
@@ -526,6 +572,7 @@ export default function App() {
   };
 
   const handleImportProjects = (imported: Project[]) => {
+    if (productionBusy.current) throw new Error("Tunggu penyimpanan workspace produksi selesai.");
     const ids = new Set(projects.map(project => project.id));
     for (const row of imported) {
       if (ids.has(row.id)) throw new Error('ID proyek konflik. Impor dibatalkan tanpa menimpa data.');
@@ -540,6 +587,7 @@ export default function App() {
   };
 
   const handleUpdateBrandIntelligence = (bi: BrandIntelligence) => {
+    if (productionWriteBlocked()) return;
     setProjects(prev => prev.map(p => {
       if (p.id === selectedProjectId) {
         return {
@@ -554,6 +602,7 @@ export default function App() {
 
   // CRUD Products operations
   const handleSaveProduct = (product: Product) => {
+    if (productionBusy.current) throw new Error("Tunggu penyimpanan workspace produksi selesai.");
     setProducts(prev => {
       const filtered = prev.filter(p => p.id !== product.id);
       return [product, ...filtered];
@@ -561,6 +610,7 @@ export default function App() {
   };
 
   const handleDeleteProduct = (id: string) => {
+    if (productionWriteBlocked()) return;
     setProducts(prev => prev.filter(p => p.id !== id));
     showNotification('Produk berhasil dihapus dari arsip.', 'success');
   };
@@ -577,10 +627,25 @@ export default function App() {
   };
 
   const activeProject = projects.find(p => p.id === selectedProjectId);
+  const selectedWork = productionSelection && activeProject?.id === productionSelection.projectId &&
+    activeProject.productionWorkspace?.active === productionSelection.revisionId ? productionSelection : null;
+  const saveProductionProduct = async (selection: ProductionSelection, product: Product) => {
+    await commitProduction(snapshot => {
+      const workspace = snapshot.projects.find(p => p.id === selection.projectId)?.productionWorkspace;
+      const work = workspace?.revisions[selection.revisionId]?.items[selection.item.itemId];
+      invariant(workspace?.active === selection.revisionId && work?.status === "in_progress" &&
+        work.reservedProductId === product.id && product.projectId === selection.projectId && product.type === work.productType,
+      "Hasil tidak dapat dikaitkan ke revisi dan item aktif.");
+      const existing = snapshot.products.find(p => p.id === product.id);
+      invariant(!existing || (existing.projectId === product.projectId && existing.type === product.type &&
+        existing.content === product.content), "Produk dengan ID ini sudah tersimpan. Buka hasil yang ada.");
+      return { ...snapshot, products: [product, ...snapshot.products.filter(p => p.id !== product.id)] };
+    });
+  };
 
   const handleOpenProjectOutput = async (project: Project) => {
     const output = desktopDatabase;
-    if (!output?.resolveProjectOutput || projectOutputBusy.current) return;
+    if (!output?.resolveProjectOutput || projectOutputBusy.current || productionWriteBlocked()) return;
     if (restoringDesktop || pendingDesktopWrites.current || savedDesktopState.current !== JSON.stringify(makeBackup(projects, products))) {
       showNotification('Tunggu hingga penyimpanan proyek terverifikasi.', 'info');
       return;
@@ -738,6 +803,13 @@ export default function App() {
           {offerPreview && offerMatch && <OfferHandoffReview preview={offerPreview} projects={offerMatch.candidates}
             uuidConflict={offerMatch.uuidConflict} identical={offerMatch.identical}
             onOpen={openOfferProject} onAccept={acceptOffer} onCancel={() => setOfferPreview(null)} />}
+          <ProductionWorkspacePanel project={activeProject} projects={projects} products={products} commit={commitProduction}
+            onFolder={desktopDatabase?.resolveProjectOutput && activeProject ? () => void handleOpenProjectOutput(activeProject) : undefined}
+            onOpen={id => { setProductionSelection(null); openOfferProject(id); }}
+            onGenerate={selection => {
+              setProductionSelection(selection);
+              setAppState(state => ({ ...state, activeTab: "product-generator" }));
+            }} />
           {desktopDatabase?.resolveProjectOutput && activeProject && <button type="button"
             className="rounded-xl border px-3 py-2 text-xs font-semibold"
             onClick={() => void handleOpenProjectOutput(activeProject)}>Buka Folder Proyek</button>}
@@ -770,10 +842,18 @@ export default function App() {
                     exit={{ opacity: 0, y: 10 }}
                   >
                     <ProductGenerator
-                      activeProject={activeProject}
+                      key={selectedWork?.work.reservedProductId ?? activeProject.id}
+                      activeProject={selectedWork ? {
+                        ...activeProject,
+                        brandIntelligence: activeProject.productionWorkspace!.revisions[selectedWork.revisionId].brandIntelligence,
+                      } : activeProject}
                       appState={appState}
                       setAppState={setAppState}
-                      onSaveNewProduct={handleSaveProduct}
+                      productionItem={selectedWork ? {
+                        ...selectedWork.item, productType: selectedWork.work.productType!, productId: selectedWork.work.reservedProductId!,
+                        saved: products.find(p => p.id === selectedWork.work.reservedProductId),
+                      } : undefined}
+                      onSaveNewProduct={selectedWork ? product => saveProductionProduct(selectedWork, product) : handleSaveProduct}
                       showNotification={showNotification}
                       waitWithCountdown={waitWithCountdown}
                       updateApiTimestamp={updateApiTimestamp}

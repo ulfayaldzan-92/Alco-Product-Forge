@@ -52,7 +52,8 @@ interface ProductGeneratorProps {
   activeProject: Project;
   appState: AppState;
   setAppState: React.Dispatch<React.SetStateAction<AppState>>;
-  onSaveNewProduct: (product: Product) => void;
+  onSaveNewProduct: (product: Product) => void | Promise<void>;
+  productionItem?: { title: string; description: string; productType: ProductType; productId: string; saved?: Product };
   showNotification: (msg: string, type: 'success' | 'error' | 'info') => void;
   waitWithCountdown: (seconds: number, message: string) => Promise<void>;
   updateApiTimestamp: () => void;
@@ -75,14 +76,16 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
   appState,
   setAppState,
   onSaveNewProduct,
+  productionItem,
   showNotification,
   waitWithCountdown,
   updateApiTimestamp,
   checkAndApplySmartDelay
 }) => {
   // Generator UI Options
-  const [productType, setProductType] = useState<ProductType>('ebook');
-  const [titleIdea, setTitleIdea] = useState('');
+  const [productType, setProductType] = useState<ProductType>(productionItem?.productType ?? 'ebook');
+  const [titleInput, setTitleIdea] = useState(productionItem?.title ?? '');
+  const titleIdea = productionItem?.description ? titleInput + "\n" + productionItem.description : titleInput;
   const [chapters, setChapters] = useState(6);
   const [modules, setModules] = useState(5);
   const [toneIntensity, setToneIntensity] = useState(50);
@@ -96,12 +99,13 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   // Active Outputs for current session
-  const [generatedProduct, setGeneratedProduct] = useState<Product | null>(null);
+  const [generatedProduct, setGeneratedProduct] = useState<Product | null>(productionItem?.saved ?? null);
   const [activeSubTab, setActiveSubTab] = useState<'content' | 'marketing' | 'assets'>('content');
 
   const contentRef = useRef<HTMLDivElement>(null);
 
   React.useEffect(() => {
+    if (productionItem) return;
     const suggestedTitle = activeProject.brandIntelligence.offer_blueprint?.product_title || "";
     if (suggestedTitle) setTitleIdea(suggestedTitle);
     const suggestedType = activeProject.offerHandoff?.productType;
@@ -109,6 +113,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
   }, [activeProject.id]);
 
   const handleGenerate = async () => {
+    if (productionItem && generatedProduct) return;
     const bi = activeProject.brandIntelligence;
     if (!bi.brand_name) {
       showNotification('Silakan isi Brand Intelligence minimal Brand Name terlebih dahulu.', 'error');
@@ -169,7 +174,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
         const titleOfProduct = getProductTitle(result, `${bi.brand_name} ${productType.toUpperCase()}`);
         
         const newProd: Product = {
-          id: `prod_${Date.now()}`,
+          id: productionItem?.productId ?? `prod_${Date.now()}`,
           projectId: activeProject.id,
           title: titleOfProduct,
           type: productType,
@@ -182,8 +187,8 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
           illustrations: []
         };
 
+        await onSaveNewProduct(newProd);
         setGeneratedProduct(newProd);
-        onSaveNewProduct(newProd);
         setActiveSubTab('content');
         showNotification('Produk digital berhasil dicor manual oleh AI Product Forge!', 'success');
       } else {
@@ -199,6 +204,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
 
   // Chapter-by-chapter Ebook Auto-builder (Deep generation using iterative writing)
   const handleAutoBuildDetailedBook = async () => {
+    if (productionItem && generatedProduct) return;
     const bi = activeProject.brandIntelligence;
     if (!bi.brand_name) {
       showNotification('Silakan isi Brand Intelligence minimal Brand Name terlebih dahulu.', 'error');
@@ -240,7 +246,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
       const finalChapters = chapterTitles.slice(0, chapters);
       setAppState(prev => ({ ...prev, totalChaptersToBuild: finalChapters.length }));
 
-      let completeEbookMarkdown = `# ${titleIdea || `${bi.brand_name} Masterclass`}\n\n`;
+      let completeEbookMarkdown = `# ${titleInput || `${bi.brand_name} Masterclass`}\n\n`;
       completeEbookMarkdown += `*Sebuah E-Book Premium Persembahan dari ${bi.brand_name}*\n\n---\n\n`;
       completeEbookMarkdown += `## Daftar Isi\n\n`;
       finalChapters.forEach((t, index) => {
@@ -296,7 +302,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
       const titleOfProduct = getProductTitle(completeEbookMarkdown, `${bi.brand_name} Masterclass`);
 
       const newProd: Product = {
-        id: `prod_${Date.now()}`,
+        id: productionItem?.productId ?? `prod_${Date.now()}`,
         projectId: activeProject.id,
         title: titleOfProduct,
         type: 'ebook',
@@ -309,8 +315,8 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
         illustrations: []
       };
 
+      await onSaveNewProduct(newProd);
       setGeneratedProduct(newProd);
-      onSaveNewProduct(newProd);
       setActiveSubTab('content');
       showNotification('Buku premium super detail berhasil di-build bertahap!', 'success');
 
@@ -337,8 +343,8 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
       const url = await generateImage(prompt, "3:4");
       if (url) {
         const updated = { ...generatedProduct, coverImage: url };
+        await onSaveNewProduct(updated);
         setGeneratedProduct(updated);
-        onSaveNewProduct(updated);
         showNotification('Cover digital premium bermutu tinggi berhasil dicor!', 'success');
       }
     } catch (e) {
@@ -372,8 +378,8 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
       updateApiTimestamp();
       if (result) {
         const updated = { ...generatedProduct, marketingKit: result };
+        await onSaveNewProduct(updated);
         setGeneratedProduct(updated);
-        onSaveNewProduct(updated);
         showNotification('Marketing Copy Kit siap dijual!', 'success');
       }
     } catch (e) {
@@ -395,8 +401,8 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
       if (base64) {
         const url = 'data:audio/mp3;base64,' + base64;
         const updated = { ...generatedProduct, audioUrl: url };
+        await onSaveNewProduct(updated);
         setGeneratedProduct(updated);
-        onSaveNewProduct(updated);
         showNotification('Audio Podcast Overview berhasil disintesis!', 'success');
       }
     } catch (e) {
@@ -647,6 +653,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                     key={meta.type}
                     type="button"
                     onClick={() => setProductType(meta.type)}
+                    disabled={!!productionItem}
                     className={`p-3 rounded-xl border text-left flex flex-col gap-1 transition-all group ${
                       isSelected 
                         ? 'bg-[var(--accent3)] border-[var(--accent)] text-[var(--accent2)] ring-1 ring-[var(--accent)]' 
@@ -668,7 +675,8 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
               <input
                 type="text"
                 placeholder="misal: Rahasia Renovasi Estetik Tanpa Boncos"
-                value={titleIdea}
+                value={titleInput}
+                readOnly={!!productionItem}
                 onChange={(e) => setTitleIdea(e.target.value)}
                 className="w-full bg-[var(--surface2)] text-[var(--text)] text-sm border border-[var(--border)] rounded-xl px-3 py-2.5 focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
               />
@@ -809,7 +817,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
           <div className="space-y-2 pt-2">
             <button
               onClick={handleGenerate}
-              disabled={appState.isGeneratingProduct || appState.isBuildingEbookIterative}
+              disabled={appState.isGeneratingProduct || appState.isBuildingEbookIterative || !!(productionItem && generatedProduct)}
               className="w-full flex items-center justify-center gap-2 py-3 px-4 bg-[var(--accent)] hover:opacity-95 disabled:opacity-50 text-white font-bold text-sm rounded-xl transition-all shadow-md shadow-[var(--accent)]/15"
             >
               <Sparkles className="w-4 h-4" />
@@ -819,7 +827,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
             {productType === 'ebook' && (
               <button
                 onClick={handleAutoBuildDetailedBook}
-                disabled={appState.isGeneratingProduct || appState.isBuildingEbookIterative}
+                disabled={appState.isGeneratingProduct || appState.isBuildingEbookIterative || !!(productionItem && generatedProduct)}
                 className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-[var(--text)] text-[var(--surface)] hover:opacity-95 disabled:opacity-50 font-bold text-xs rounded-xl transition-all"
               >
                 <Zap className="w-4 h-4 text-[var(--gold)]" />
@@ -1082,13 +1090,13 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                             <AlertCircle className="w-3.5 h-3.5 text-neutral-500" />
                             Video tidak dirender di Product Forge agar strategi dan biaya tetap terkendali.
                           </div>
-                          <button
+                          {!productionItem && <button
                             onClick={activeProject.sourceCreativeProjectId ? handleContinueToAds : handleCopyLaunchBrief}
                             className="px-5 py-2.5 bg-purple-600 hover:bg-purple-700 text-white text-[10px] font-bold rounded-lg transition-all flex items-center gap-1 shrink-0"
                           >
                             {activeProject.sourceCreativeProjectId ? <Video className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                             {activeProject.sourceCreativeProjectId ? 'Unduh Handoff ACS' : 'Salin Brief Launch'}
-                          </button>
+                          </button>}
                         </div>
                       </div>
 
