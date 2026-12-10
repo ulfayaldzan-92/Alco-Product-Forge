@@ -88,7 +88,7 @@ ipcMain.handle('forge:backup-restore', async (event, expected) => {
 });
 
 // ============================================================
-// ALCO APP STANDARD v2.2: Device Identity Protocol
+// ALCO APP STANDARD v2.4: Device Identity Protocol
 // Reads MachineGuid on Windows, fallback to stable hardware hash
 // Format: ALCO-DEV-XXXX-XXXX-XXXX
 // ============================================================
@@ -143,7 +143,7 @@ function getDeviceId() {
 }
 
 // ============================================================
-// ALCO APP STANDARD v2.2: Persistent License Storage
+// ALCO APP STANDARD v2.4: Persistent License Storage
 // Saved in app.getPath('userData')/alco-license.json
 // ============================================================
 
@@ -248,6 +248,20 @@ function serveProductionApp() {
 
     staticServer = http.createServer((request, response) => {
       const requestPath = decodeURIComponent(new URL(request.url, 'http://127.0.0.1').pathname);
+
+      // ALCO Standard v2.4 Section 5A: Health check validating HTTP 200 + App Identity
+      if (requestPath === '/api/health') {
+        response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        response.end(JSON.stringify({
+          status: 'ok',
+          app: 'alco-product-forge',
+          appId: 'alco-product-forge',
+          name: 'ALCO Product Forge',
+          version: app.getVersion(),
+        }));
+        return;
+      }
+
       const relativePath = requestPath === '/' ? 'index.html' : requestPath.replace(/^\/+/, '');
       const filePath = path.resolve(distDir, relativePath);
       const isSafePath = filePath.startsWith(`${distDir}${path.sep}`) || filePath === path.join(distDir, 'index.html');

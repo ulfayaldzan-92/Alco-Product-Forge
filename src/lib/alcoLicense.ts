@@ -2,8 +2,8 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  * 
- * ALCO License Protocol v2.2 Implementation
- * Strictly compliant with ALCO APP STANDARD v2.2
+ * ALCO License Protocol Implementation
+ * Strictly compliant with ALCO APP STANDARD v2.4
  * 
  * Flow:
  * User App -> Request Code v2 -> Owner License Generator -> Signed License Code -> User App -> Local Ed25519 Verification -> Persistent Activation

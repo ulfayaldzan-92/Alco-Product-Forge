@@ -26,12 +26,20 @@ import {
   Gauge,
   UserCheck,
   Award,
-  AlertCircle
+  AlertCircle,
+  ArrowRight,
+  CheckCircle2,
+  FileCheck2,
+  RefreshCw,
+  X,
+  ExternalLink
 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { Project, ProductType, Product, AppState } from '../types';
 import { generateContent, generateAudioOverview, generateImage } from '../lib/gemini';
 import { createCompletionHandoff, offerProductTypes } from '../lib/offerHandoff';
+import type { Fulfillment, ItemStatus, Role } from '../lib/productionWire';
+import { PRODUCT_TYPE_LABELS, ROLE_LABELS, STATUS_LABELS } from '../lib/productionUi';
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
 
@@ -48,12 +56,33 @@ function getProductTitle(markdown: string, fallback: string): string {
   return fallback;
 }
 
+export interface ProductionGeneratorItem {
+  itemId: string;
+  title: string;
+  description: string;
+  fulfillment: Fulfillment;
+  status: ItemStatus;
+  productType?: ProductType;
+  productId?: string;
+  externalNote?: string;
+  placements: { role: Role; packageTitle: string; required: boolean }[];
+  saved?: Product;
+  nextItem?: { itemId: string; title: string; status: ItemStatus } | null;
+}
+
 interface ProductGeneratorProps {
   activeProject: Project;
   appState: AppState;
   setAppState: React.Dispatch<React.SetStateAction<AppState>>;
   onSaveNewProduct: (product: Product) => void | Promise<void>;
-  productionItem?: { title: string; description: string; productType: ProductType; productId: string; saved?: Product };
+  productionItem?: ProductionGeneratorItem;
+  onPrepareProduction?: (itemId: string, productType: ProductType) => Promise<{ productId: string }>;
+  onConfirmReady?: (itemId: string) => Promise<void>;
+  onStartReplacement?: (itemId: string) => Promise<void>;
+  onSelectNextItem?: (itemId: string) => void;
+  onExitProductionItem?: () => void;
+  onOpenReportModal?: () => void;
+  isProductionBusy?: boolean;
   showNotification: (msg: string, type: 'success' | 'error' | 'info') => void;
   waitWithCountdown: (seconds: number, message: string) => Promise<void>;
   updateApiTimestamp: () => void;
@@ -77,13 +106,22 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
   setAppState,
   onSaveNewProduct,
   productionItem,
+  onPrepareProduction,
+  onConfirmReady,
+  onStartReplacement,
+  onSelectNextItem,
+  onExitProductionItem,
+  onOpenReportModal,
+  isProductionBusy = false,
   showNotification,
   waitWithCountdown,
   updateApiTimestamp,
   checkAndApplySmartDelay
 }) => {
-  // Generator UI Options
-  const [productType, setProductType] = useState<ProductType>(productionItem?.productType ?? 'ebook');
+  // Generator UI Options (never guess format for productionItem when undefined)
+  const [productType, setProductType] = useState<ProductType | undefined>(
+    productionItem ? productionItem.productType : 'ebook'
+  );
   const [titleIdea, setTitleIdea] = useState(productionItem?.title ?? '');
   const withProductionBrief = (prompt: string) => productionItem?.description
     ? `${prompt}\n\nBrief item produksi:\n${productionItem.description}`
@@ -103,28 +141,100 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
   // Active Outputs for current session
   const [generatedProduct, setGeneratedProduct] = useState<Product | null>(productionItem?.saved ?? null);
   const [activeSubTab, setActiveSubTab] = useState<'content' | 'marketing' | 'assets'>('content');
+  const [actionBusy, setActionBusy] = useState(false);
 
   const contentRef = useRef<HTMLDivElement>(null);
 
   React.useEffect(() => {
-    if (productionItem) return;
+    if (productionItem) {
+      setTitleIdea(productionItem.title);
+      if (productionItem.productType) {
+        setProductType(productionItem.productType);
+      }
+      if (productionItem.saved) {
+        setGeneratedProduct(productionItem.saved);
+      } else if (!isGeneratingAny) {
+        setGeneratedProduct(null);
+      }
+      return;
+    }
     const suggestedTitle = activeProject.brandIntelligence.offer_blueprint?.product_title || "";
     if (suggestedTitle) setTitleIdea(suggestedTitle);
     const suggestedType = activeProject.offerHandoff?.productType;
     if (suggestedType && offerProductTypes.includes(suggestedType)) setProductType(suggestedType);
-  }, [activeProject.id]);
+  }, [
+    activeProject.id,
+    productionItem?.itemId,
+    productionItem?.title,
+    productionItem?.productType,
+    productionItem?.productId,
+    productionItem?.saved,
+  ]);
+
+  const isGeneratingAny =
+    appState.isGeneratingProduct ||
+    appState.isBuildingEbookIterative ||
+    appState.isGeneratingImages ||
+    appState.isGeneratingMarketingKit ||
+    appState.isGeneratingAudio ||
+    appState.isDownloadingPDF ||
+    isProductionBusy ||
+    actionBusy;
+
+  const isFormatLocked = Boolean(
+    productionItem &&
+    (productionItem.fulfillment !== 'produce_apf' || generatedProduct || productionItem.saved)
+  );
+
+  const handleConfirmReadyClick = async () => {
+    if (!productionItem || !onConfirmReady || isGeneratingAny) return;
+    setActionBusy(true);
+    try {
+      await onConfirmReady(productionItem.itemId);
+    } catch (err) {
+      showNotification(err instanceof Error ? err.message : 'Gagal mengonfirmasi hasil siap.', 'error');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleStartReplacementClick = async () => {
+    if (!productionItem || !onStartReplacement || isGeneratingAny) return;
+    setActionBusy(true);
+    try {
+      await onStartReplacement(productionItem.itemId);
+      setGeneratedProduct(null);
+      setActiveSubTab('content');
+      showNotification('Mode produksi pengganti aktif. Hasil lama tetap tersimpan di Product Library.', 'info');
+    } catch (err) {
+      showNotification(err instanceof Error ? err.message : 'Gagal memulai produksi pengganti.', 'error');
+    } finally {
+      setActionBusy(false);
+    }
+  };
 
   const handleGenerate = async () => {
-    if (productionItem && generatedProduct) return;
+    if (productionItem && (generatedProduct || productionItem.fulfillment !== 'produce_apf')) return;
+    if (!productType) {
+      showNotification('Pilih format produk di Product Configurator terlebih dahulu.', 'error');
+      return;
+    }
     const bi = activeProject.brandIntelligence;
     if (!bi.brand_name) {
       showNotification('Silakan isi Brand Intelligence minimal Brand Name terlebih dahulu.', 'error');
       return;
     }
 
-    await checkAndApplySmartDelay("Mempersiapkan mesin pembuat produk digital...");
     setAppState(prev => ({ ...prev, isGeneratingProduct: true }));
     setGeneratedProduct(null);
+
+    let targetProductId = productionItem?.productId ?? `prod_${Date.now()}`;
+    try {
+      if (productionItem && onPrepareProduction) {
+        const prepared = await onPrepareProduction(productionItem.itemId, productType);
+        targetProductId = prepared.productId;
+      }
+      await checkAndApplySmartDelay("Mempersiapkan mesin pembuat produk digital...");
 
     // Formulate Persona Tone dynamic scale
     const intensityLabel = toneIntensity < 30 ? 'Sangat kasual, mengalir, penuh metafora hangat' 
@@ -168,7 +278,6 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
 
     Tulis dalam format Markdown yang indah dan bersahabat untuk dibaca langsung oleh pembeli produk.`;
 
-    try {
       const result = await generateContent(withProductionBrief(userPrompt), systemInstruction);
       updateApiTimestamp();
 
@@ -176,7 +285,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
         const titleOfProduct = productionItem?.title ?? getProductTitle(result, `${bi.brand_name} ${productType.toUpperCase()}`);
         
         const newProd: Product = {
-          id: productionItem?.productId ?? `prod_${Date.now()}`,
+          id: targetProductId,
           projectId: activeProject.id,
           title: titleOfProduct,
           type: productType,
@@ -198,7 +307,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
       }
     } catch (err) {
       console.error(err);
-      showNotification('Terjadi kegagalan koneksi AI.', 'error');
+      showNotification(err instanceof Error ? err.message : 'Terjadi kegagalan koneksi AI.', 'error');
     } finally {
       setAppState(prev => ({ ...prev, isGeneratingProduct: false }));
     }
@@ -206,7 +315,8 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
 
   // Chapter-by-chapter Ebook Auto-builder (Deep generation using iterative writing)
   const handleAutoBuildDetailedBook = async () => {
-    if (productionItem && generatedProduct) return;
+    if (productionItem && (generatedProduct || productionItem.fulfillment !== 'produce_apf')) return;
+    if (productType !== 'ebook') return;
     const bi = activeProject.brandIntelligence;
     if (!bi.brand_name) {
       showNotification('Silakan isi Brand Intelligence minimal Brand Name terlebih dahulu.', 'error');
@@ -223,6 +333,11 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
     setGeneratedProduct(null);
 
     try {
+      let targetProductId = productionItem?.productId ?? `prod_${Date.now()}`;
+      if (productionItem && onPrepareProduction) {
+        const prepared = await onPrepareProduction(productionItem.itemId, 'ebook');
+        targetProductId = prepared.productId;
+      }
       // Step 1: Request list of chapters (JSON format)
       const listInstruction = "Anda adalah desainer kurikulum buku. Berikan output berupa JSON array of strings yang berisi usulan judul-judul bab buku (tanpa nomor bab) berasarkan Brand Intelligence dan konsep.";
       const listPrompt = `Buatkan kurikulum berisi judul-judul bab untuk buku bertema: ${titleIdea || 'Buku Edukasi Premium'} berbasis niche ${bi.niche}. 
@@ -304,7 +419,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
       const titleOfProduct = productionItem?.title ?? getProductTitle(completeEbookMarkdown, `${bi.brand_name} Masterclass`);
 
       const newProd: Product = {
-        id: productionItem?.productId ?? `prod_${Date.now()}`,
+        id: targetProductId,
         projectId: activeProject.id,
         title: titleOfProduct,
         type: 'ebook',
@@ -631,18 +746,188 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
   };
 
   return (
-    <div className="space-y-8">
-      
-      {/* Configuration & Selection Panel */}
+    <div className="space-y-6">
+      {/* Concise Active Production Item Identity Banner */}
+      {productionItem && (
+        <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-4 sm:p-5 shadow-[var(--shadow)] flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1.5 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              {productionItem.placements.map((entry, idx) => (
+                <span
+                  key={`${entry.packageTitle}-${entry.role}-${idx}`}
+                  className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-[var(--accent3)] text-[var(--accent2)] border border-[var(--accent)]/20"
+                >
+                  {ROLE_LABELS[entry.role]} · {entry.packageTitle}
+                </span>
+              ))}
+              <span
+                className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md ${
+                  productionItem.status === 'ready'
+                    ? 'bg-[#10B981]/15 text-[#10B981]'
+                    : productionItem.status === 'needs_review'
+                    ? 'bg-[#F59E0B]/15 text-[#D97706] dark:text-[#FBBF24]'
+                    : productionItem.status === 'in_progress'
+                    ? 'bg-[#2563EB]/15 text-[#2563EB]'
+                    : 'bg-[var(--surface2)] text-[var(--text2)] border border-[var(--border)]'
+                }`}
+              >
+                {STATUS_LABELS[productionItem.status]}
+              </span>
+              {productType && (
+                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-[var(--surface2)] border border-[var(--border)] text-[var(--text2)]">
+                  {PRODUCT_TYPE_LABELS[productType]}
+                </span>
+              )}
+            </div>
+            <h3 className="font-display text-base font-bold text-[var(--text)] truncate">
+              {productionItem.title}
+            </h3>
+            <p className="text-xs text-[var(--text3)] leading-relaxed line-clamp-2">
+              {productionItem.description || 'Brief item belum tersedia. Pastikan materi sesuai Brand Intelligence proyek.'}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {productionItem.status === 'needs_review' &&
+              productionItem.fulfillment === 'produce_apf' &&
+              (generatedProduct || productionItem.saved) &&
+              onStartReplacement && (
+                <button
+                  type="button"
+                  disabled={isGeneratingAny}
+                  onClick={() => void handleStartReplacementClick()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[var(--border)] bg-[var(--surface2)] hover:bg-[var(--surface3)] disabled:opacity-50 text-xs font-semibold text-[var(--text)] transition-all cursor-pointer disabled:cursor-not-allowed"
+                  title="Buat produk baru sambil mempertahankan hasil lama di Product Library"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 text-[#D97706]" />
+                  <span>Produksi Pengganti</span>
+                </button>
+              )}
+
+            {(generatedProduct || productionItem.fulfillment === 'external') &&
+              onConfirmReady && (
+                <button
+                  type="button"
+                  disabled={isGeneratingAny}
+                  onClick={() => void handleConfirmReadyClick()}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                    productionItem.status === 'ready'
+                      ? 'border border-[#10B981]/30 bg-[#10B981]/10 text-[#10B981] hover:bg-[#10B981]/20'
+                      : 'bg-[#10B981] hover:opacity-95 text-white shadow-sm'
+                  }`}
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>
+                    {productionItem.status === 'ready'
+                      ? 'Verifikasi Ulang Hasil'
+                      : 'Konfirmasi Hasil Siap'}
+                  </span>
+                </button>
+              )}
+
+            {productionItem.nextItem && onSelectNextItem ? (
+              <button
+                type="button"
+                disabled={isGeneratingAny}
+                onClick={() => onSelectNextItem(productionItem.nextItem!.itemId)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-xs font-bold shadow-sm transition-all cursor-pointer disabled:cursor-not-allowed"
+                title={`Lanjut ke: ${productionItem.nextItem.title}`}
+              >
+                <span className="truncate max-w-[160px]">
+                  Berikutnya: {productionItem.nextItem.title}
+                </span>
+                <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+              </button>
+            ) : (
+              onOpenReportModal && (
+                <button
+                  type="button"
+                  disabled={isGeneratingAny}
+                  onClick={onOpenReportModal}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-xs font-bold shadow-sm transition-all cursor-pointer disabled:cursor-not-allowed"
+                >
+                  <FileCheck2 className="w-3.5 h-3.5" />
+                  <span>Buka Laporan Produksi</span>
+                </button>
+              )
+            )}
+
+            {onExitProductionItem && (
+              <button
+                type="button"
+                disabled={isGeneratingAny}
+                onClick={onExitProductionItem}
+                className="p-2 rounded-xl border border-[var(--border)] bg-[var(--surface2)] hover:bg-[var(--surface3)] disabled:opacity-50 text-[var(--text3)] hover:text-[var(--text)] transition-colors cursor-pointer disabled:cursor-not-allowed"
+                title="Kembali ke mode generator standalone"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {productionItem?.fulfillment === 'external' ? (
+        <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-8 shadow-[var(--shadow)] space-y-5">
+          <div className="flex items-start gap-3">
+            <div className="w-11 h-11 rounded-2xl bg-[var(--accent3)] border border-[var(--border)] flex items-center justify-center text-[var(--accent)] shrink-0">
+              <ExternalLink className="w-5 h-5" />
+            </div>
+            <div className="space-y-1">
+              <h3 className="font-display text-lg font-bold text-[var(--text)]">
+                Item Pemenuhan Eksternal
+              </h3>
+              <p className="text-xs text-[var(--text3)]">
+                Item ini dikelola di luar Product Forge dan tidak memerlukan generate konten AI di APF.
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface2)] p-4 space-y-1">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--accent)]">
+              Catatan Pemenuhan
+            </p>
+            <p className="text-sm text-[var(--text)]">
+              {productionItem.externalNote || 'Belum ada catatan pemenuhan.'}
+            </p>
+          </div>
+        </div>
+      ) : (
+      /* Configuration & Selection Panel */
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         
         {/* Left Column: Config Panel (4 Cols) */}
         <div className="lg:col-span-4 bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-6 shadow-[var(--shadow)] space-y-6">
           <div>
             <h3 className="font-display text-lg font-bold text-[var(--text)] tracking-tight">Product Configurator</h3>
-            <p className="text-xs text-[var(--text3)]">Sesuaikan output dan taktik pembuatan produk digital.</p>
+            <p className="text-xs text-[var(--text3)]">
+              {productionItem?.fulfillment === 'existing_apf'
+                ? 'Item ini terhubung dengan produk yang sudah tersimpan di Product Library.'
+                : 'Sesuaikan output dan taktik pembuatan produk digital.'}
+            </p>
           </div>
 
+          {productionItem?.fulfillment === 'existing_apf' ? (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--surface2)] p-4 space-y-2 text-xs">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--accent)]">
+                  Produk Existing Terhubung
+                </p>
+                <p className="font-bold text-[var(--text)]">
+                  {generatedProduct?.title || productionItem.title}
+                </p>
+                {productType && (
+                  <p className="text-[var(--text2)]">
+                    Format: {PRODUCT_TYPE_LABELS[productType]}
+                  </p>
+                )}
+                <p className="text-[var(--text3)]">
+                  Periksa preview di sebelah kanan lalu klik Konfirmasi Hasil Siap bila sudah sesuai.
+                </p>
+              </div>
+            </div>
+          ) : (
+          <>
           {/* Product Type grid selector */}
           <div className="space-y-2">
             <label className="text-[10px] font-bold uppercase tracking-widest text-[var(--accent)]">PILIH FORMAT DIGITAL OUT</label>
@@ -655,11 +940,11 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                     key={meta.type}
                     type="button"
                     onClick={() => setProductType(meta.type)}
-                    disabled={!!productionItem}
-                    className={`p-3 rounded-xl border text-left flex flex-col gap-1 transition-all group ${
+                    disabled={isFormatLocked || isGeneratingAny}
+                    className={`p-3 rounded-xl border text-left flex flex-col gap-1 transition-all group cursor-pointer disabled:cursor-not-allowed ${
                       isSelected 
                         ? 'bg-[var(--accent3)] border-[var(--accent)] text-[var(--accent2)] ring-1 ring-[var(--accent)]' 
-                        : 'bg-[var(--surface2)] border-[var(--border)] text-[var(--text2)] hover:border-[var(--text3)]'
+                        : 'bg-[var(--surface2)] border-[var(--border)] text-[var(--text2)] hover:border-[var(--text3)] disabled:opacity-60'
                     }`}
                   >
                     <IconComponent className={`w-4.5 h-4.5 transition-transform group-hover:scale-105 ${isSelected ? 'text-[var(--accent)]' : 'text-[var(--text3)]'}`} />
@@ -668,6 +953,11 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                 );
               })}
             </div>
+            {productionItem && !productType && (
+              <p className="text-[11px] text-[#D97706] dark:text-[#FBBF24] font-medium pt-1">
+                Format belum ditentukan di rencana ACS. Pilih salah satu format di atas sebelum generate.
+              </p>
+            )}
           </div>
 
           {/* Form Specific Options */}
@@ -819,8 +1109,8 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
           <div className="space-y-2 pt-2">
             <button
               onClick={handleGenerate}
-              disabled={appState.isGeneratingProduct || appState.isBuildingEbookIterative || !!(productionItem && generatedProduct)}
-              className="w-full flex items-center justify-center gap-2 py-3 px-4 bg-[var(--accent)] hover:opacity-95 disabled:opacity-50 text-white font-bold text-sm rounded-xl transition-all shadow-md shadow-[var(--accent)]/15"
+              disabled={isGeneratingAny || !productType || Boolean(productionItem && generatedProduct)}
+              className="w-full flex items-center justify-center gap-2 py-3 px-4 bg-[var(--accent)] hover:opacity-95 disabled:opacity-50 text-white font-bold text-sm rounded-xl transition-all shadow-md shadow-[var(--accent)]/15 cursor-pointer disabled:cursor-not-allowed"
             >
               <Sparkles className="w-4 h-4" />
               {appState.isGeneratingProduct ? 'Mentransmisi Ide...' : 'Manufaktur via AI'}
@@ -829,14 +1119,16 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
             {productType === 'ebook' && (
               <button
                 onClick={handleAutoBuildDetailedBook}
-                disabled={appState.isGeneratingProduct || appState.isBuildingEbookIterative || !!(productionItem && generatedProduct)}
-                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-[var(--text)] text-[var(--surface)] hover:opacity-95 disabled:opacity-50 font-bold text-xs rounded-xl transition-all"
+                disabled={isGeneratingAny || Boolean(productionItem && generatedProduct)}
+                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-[var(--text)] text-[var(--surface)] hover:opacity-95 disabled:opacity-50 font-bold text-xs rounded-xl transition-all cursor-pointer disabled:cursor-not-allowed"
               >
                 <Zap className="w-4 h-4 text-[var(--gold)]" />
                 {appState.isBuildingEbookIterative ? 'Menulis Bab...' : 'Deep Auto-Build Ebook'}
               </button>
             )}
           </div>
+          </>
+          )}
         </div>
 
         {/* Right Column: Output Interactive Display (8 Cols) */}
@@ -974,8 +1266,8 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                         </div>
                         <button
                           onClick={handleCreateMarketingKit}
-                          disabled={appState.isGeneratingMarketingKit}
-                          className="px-4 py-2 bg-[var(--accent)] hover:opacity-90 text-white font-bold text-xs rounded-xl transition-all inline-flex items-center gap-1.5"
+                          disabled={isGeneratingAny}
+                          className="px-4 py-2 bg-[var(--accent)] hover:opacity-90 disabled:opacity-50 text-white font-bold text-xs rounded-xl transition-all inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
                         >
                           <Sparkles className="w-3.5 h-3.5" />
                           {appState.isGeneratingMarketingKit ? 'Merangkai Sales Copy...' : 'Formulasikan Marketing Copy'}
@@ -1025,8 +1317,8 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                               <img src={generatedProduct.coverImage} className="w-14 h-18 object-cover rounded-lg border border-[var(--border)]" />
                               <button
                                 onClick={handleGenerateCover}
-                                disabled={appState.isGeneratingImages}
-                                className="px-3 py-1.5 bg-[var(--surface3)] hover:bg-[var(--border)] text-[var(--text2)] text-[10px] font-bold rounded-lg transition-all"
+                                disabled={isGeneratingAny}
+                                className="px-3 py-1.5 bg-[var(--surface3)] hover:bg-[var(--border)] disabled:opacity-50 text-[var(--text2)] text-[10px] font-bold rounded-lg transition-all cursor-pointer disabled:cursor-not-allowed"
                               >
                                 {appState.isGeneratingImages ? 'Regenerating...' : 'Regenerasi Cover'}
                               </button>
@@ -1034,8 +1326,8 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                           ) : (
                             <button
                               onClick={handleGenerateCover}
-                              disabled={appState.isGeneratingImages}
-                              className="w-full py-2 bg-[var(--accent)] text-white text-[10px] font-bold rounded-lg transition-all flex items-center justify-center gap-1"
+                              disabled={isGeneratingAny}
+                              className="w-full py-2 bg-[var(--accent)] disabled:opacity-50 text-white text-[10px] font-bold rounded-lg transition-all flex items-center justify-center gap-1 cursor-pointer disabled:cursor-not-allowed"
                             >
                               <Sparkles className="w-3.5 h-3.5" />
                               {appState.isGeneratingImages ? 'Menggambar Cover...' : 'Manufaktur Cover Image'}
@@ -1059,8 +1351,8 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                               <audio src={generatedProduct.audioUrl} controls className="w-full h-8" />
                               <button
                                 onClick={handleCreateAudioOverview}
-                                disabled={appState.isGeneratingAudio}
-                                className="w-full text-center text-[9px] text-[var(--text3)] hover:underline"
+                                disabled={isGeneratingAny}
+                                className="w-full text-center text-[9px] text-[var(--text3)] hover:underline disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
                               >
                                 Buat Ulang Preview Audio
                               </button>
@@ -1068,8 +1360,8 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                           ) : (
                             <button
                               onClick={handleCreateAudioOverview}
-                              disabled={appState.isGeneratingAudio}
-                              className="w-full py-2 bg-[var(--success)]/10 text-[var(--success)] border border-[var(--success)]/20 hover:bg-[var(--success)]/15 text-[10px] font-bold rounded-lg transition-all flex items-center justify-center gap-1"
+                              disabled={isGeneratingAny}
+                              className="w-full py-2 bg-[var(--success)]/10 text-[var(--success)] border border-[var(--success)]/20 hover:bg-[var(--success)]/15 disabled:opacity-50 text-[10px] font-bold rounded-lg transition-all flex items-center justify-center gap-1 cursor-pointer disabled:cursor-not-allowed"
                             >
                               <Headphones className="w-3.5 h-3.5" />
                               {appState.isGeneratingAudio ? 'Menjalankan Sintesis...' : 'Buat Preview Audio'}
@@ -1113,6 +1405,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
         </div>
 
       </div>
+      )}
 
     </div>
   );

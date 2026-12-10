@@ -2,8 +2,10 @@ import { readOfferHandoff } from "./offerHandoff";
 import { canonical, fingerprint, invariant, productTypes, readPlan, sha,
   type Envelope, type Fulfillment, type ItemStatus, type Plan, type ProductionType } from "./productionWire";
 import type { BrandIntelligence, Product, Project } from "../types";
+import type { ForgeBackup } from "./forgeBackup";
 import type { SavedReport } from "./productionReport";
 
+export type CommitProduction = (prepare: (snapshot: ForgeBackup) => ForgeBackup | Promise<ForgeBackup>) => Promise<ForgeBackup>;
 export type Decision = { fulfillment: Fulfillment; productType?: ProductionType; productId?: string; externalNote?: string };
 export type WorkItem = Decision & {
   status: ItemStatus; reservedProductId?: string; resultRevisionId?: string; resultFingerprint?: string;
@@ -62,14 +64,15 @@ export function validateDecision(choice: Decision | undefined, products: Product
   invariant(choice, "Pilih pemenuhan seluruh item.");
   if (choice.fulfillment === "external") {
     invariant(choice.externalNote?.trim() && !choice.productId && !choice.productType, "Konfirmasi catatan pemenuhan eksternal.");
+  } else if (choice.fulfillment === "produce_apf") {
+    invariant(!choice.productId && (!choice.productType || productTypes.includes(choice.productType)),
+      "Format produk APF tidak valid.");
   } else {
     invariant(choice.productType && productTypes.includes(choice.productType) &&
-      (choice.fulfillment === "produce_apf" || choice.fulfillment === "existing_apf"),
+      choice.fulfillment === "existing_apf",
       "Pilih format produk APF.");
-    if (choice.fulfillment === "existing_apf") {
-      invariant(products.some(p => p.id === choice.productId && p.type === choice.productType && p.content.trim()),
-        "Produk existing harus tersedia, berisi konten dan sesuai format.");
-    }
+    invariant(products.some(p => p.id === choice.productId && p.type === choice.productType && p.content.trim()),
+      "Produk existing harus tersedia, berisi konten dan sesuai format.");
   }
   return choice;
 }
@@ -133,6 +136,14 @@ export function updateWorkItem(project: Project, revisionId: string, itemId: str
   return { ...project, productionWorkspace: { ...ws, revisions: { ...ws.revisions,
     [revisionId]: { ...revision, items: { ...revision.items, [itemId]: update(revision.items[itemId]) } },
   } } };
+}
+
+export function assignProductionFormat(item: WorkItem, productType: ProductionType, products: Product[] = [], projectId?: string): WorkItem {
+  const hasSavedProduct = Boolean(projectId && productForItem(projectId, item, products));
+  invariant(item.fulfillment === "produce_apf" && productTypes.includes(productType) &&
+    item.status !== "ready" && !hasSavedProduct,
+  "Format produk hanya dapat ditetapkan sebelum hasil tersimpan.");
+  return { ...item, productType };
 }
 
 export function startProduction(item: WorkItem) {

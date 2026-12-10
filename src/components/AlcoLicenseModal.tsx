@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  * 
  * ALCO License Manager Modal
- * Implements ALCO APP STANDARD v2.2 License Protocol
+ * Implements ALCO APP STANDARD v2.4 License Protocol
  */
 
 import React, { useState, useEffect } from 'react';
@@ -158,7 +158,7 @@ export const AlcoLicenseModal: React.FC<AlcoLicenseModalProps> = ({
               <div className="flex items-center gap-2">
                 <h2 className="font-display text-xl font-bold text-[var(--text)]">Lisensi ALCO Standard</h2>
                 <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-[var(--surface3)] text-[var(--text2)]">
-                  v2.2
+                  v2.4
                 </span>
               </div>
               <p className="text-xs text-[var(--text3)]">

@@ -37,8 +37,23 @@ import { ProjectSelector } from './components/ProjectSelector';
 import { LocalBackupPanel } from './components/LocalBackupPanel';
 import { BrandIntelligencePanel } from './components/BrandIntelligencePanel';
 import { ProductGenerator } from './components/ProductGenerator';
-import { ProductionWorkspacePanel, type CommitProduction, type ProductionSelection } from './components/ProductionWorkspacePanel';
-import { fulfillmentDecision, matchPlan, type Decision, type PlanPreview } from './lib/productionWorkspace';
+import { PlanReviewModal } from './components/PlanReviewModal';
+import { ProductionSummaryBar } from './components/ProductionSummaryBar';
+import { ProductionReportModal } from './components/ProductionReportModal';
+import {
+  assignProductionFormat,
+  confirmResult,
+  fulfillmentDecision,
+  matchPlan,
+  productForItem,
+  startProduction,
+  startReplacement,
+  updateWorkItem,
+  type CommitProduction,
+  type Decision,
+  type PlanPreview,
+} from './lib/productionWorkspace';
+import { findNextProductionItem, groupProductionItems } from './lib/productionUi';
 import { invariant, canonical } from './lib/productionWire';
 import { ProductFamilyGenerator } from './components/ProductFamilyGenerator';
 import { ProductLibrary } from './components/ProductLibrary';
@@ -159,7 +174,8 @@ export default function App() {
   const projectOutputBusy = React.useRef(false);
   const [lastVerifiedDesktopState, setLastVerifiedDesktopState] = useState('');
   const [restoringDesktop, setRestoringDesktop] = useState(false);
-  const [productionSelection, setProductionSelection] = useState<ProductionSelection | null>(null);
+  const [selectedItemId, setSelectedItemId] = useState<{ projectId: string; revisionId: string; itemId: string } | null>(null);
+  const [showReportModal, setShowReportModal] = useState(false);
   const productionBusy = React.useRef(false);
   const latestProductionState = React.useRef({ projects, products, restoringDesktop });
   latestProductionState.current = { projects, products, restoringDesktop };
@@ -228,7 +244,7 @@ export default function App() {
   // Prefilling configurations for triggering transitions between tabs
   const [offerPreview, setOfferPreview] = useState<OfferPreview | null>(null);
   const [showImportModal, setShowImportModal] = useState(false);
-  const [planReview, setPlanReview] = useState<{ preview: PlanPreview; choices: Record<string, Decision> } | null>(null);
+  const [planReview, setPlanReview] = useState<{ preview: PlanPreview; choices: Record<string, Decision>; existingItemIds: string[] } | null>(null);
   const [prefilledTitle, setPrefilledTitle] = useState('');
   const [prefilledType, setPrefilledType] = useState<ProductType | undefined>(undefined);
 
@@ -446,15 +462,30 @@ export default function App() {
     setOfferPreview(null);
     if (match.identical && match.project) {
       setPlanReview(null);
-      setProductionSelection(null);
+      const ws = match.project.productionWorkspace;
+      const rev = ws?.revisions[ws.active];
+      const firstItem = rev ? groupProductionItems(rev.envelope.payload)[0]?.items[0]?.item : undefined;
+      setSelectedItemId(ws && firstItem ? { projectId: match.project.id, revisionId: ws.active, itemId: firstItem.itemId } : null);
       openOfferProject(match.project.id);
       return;
     }
     const previous = match.project?.productionWorkspace;
-    const work = previous?.revisions[previous.active].items;
-    const choices = Object.fromEntries(preview.envelope.payload.items.flatMap(item =>
-      work?.[item.itemId] ? [[item.itemId, fulfillmentDecision(work[item.itemId])]] : []));
-    setPlanReview({ preview, choices });
+    const workMap = previous?.revisions[previous.active].items;
+    const existingItemIds = preview.envelope.payload.items
+      .filter(item => Boolean(workMap?.[item.itemId]))
+      .map(item => item.itemId);
+    const choices = Object.fromEntries(
+      preview.envelope.payload.items.map(item => [
+        item.itemId,
+        workMap?.[item.itemId]
+          ? fulfillmentDecision(workMap[item.itemId])
+          : {
+              fulfillment: 'produce_apf' as const,
+              ...(item.suggestedType ? { productType: item.suggestedType } : {}),
+            },
+      ]),
+    );
+    setPlanReview({ preview, choices, existingItemIds });
   };
 
   const acceptOffer = async (type: ProductType) => {
@@ -530,13 +561,26 @@ export default function App() {
   };
 
   // CRUD Projects operations
+  const isProductionBusy =
+    appState.isGeneratingProduct ||
+    appState.isBuildingEbookIterative ||
+    appState.isGeneratingImages ||
+    appState.isGeneratingMarketingKit ||
+    appState.isGeneratingAudio ||
+    appState.isDownloadingPDF ||
+    restoringDesktop ||
+    productionBusy.current;
+
   const productionWriteBlocked = () => {
-    if (!productionBusy.current) return false;
-    showNotification("Tunggu penyimpanan workspace produksi selesai.", "info");
+    if (!isProductionBusy) return false;
+    showNotification("Tunggu proses generate dan penyimpanan workspace produksi selesai.", "info");
     return true;
   };
 
   const handleSelectProject = (id: string) => {
+    if (productionWriteBlocked()) return;
+    setSelectedItemId(null);
+    setShowReportModal(false);
     setSelectedProjectId(id);
     showNotification(`Masuk ke area project: ${id.replace(/-/g, ' ').toUpperCase()}`, 'info');
   };
@@ -585,6 +629,8 @@ export default function App() {
     setProducts(prev => prev.filter(p => p.projectId !== id));
     
     if (selectedProjectId === id) {
+      setSelectedItemId(null);
+      setShowReportModal(false);
       setSelectedProjectId(nextList[0]?.id || null);
     }
     showNotification('Project beserta seluruh produk arsippnya berhasil dihapus.', 'info');
@@ -636,6 +682,7 @@ export default function App() {
 
   // Triggering visual switch transitions from and between tabs
   const handleTriggerParentTab = (tab: 'brand-intelligence' | 'product-generator' | 'product-family' | 'product-library', title?: string, type?: ProductType) => {
+    if (productionWriteBlocked()) return;
     setAppState(prev => ({ ...prev, activeTab: tab }));
     if (title) {
       setPrefilledTitle(title);
@@ -646,18 +693,163 @@ export default function App() {
   };
 
   const activeProject = projects.find(p => p.id === selectedProjectId);
-  const selectedWork = productionSelection && activeProject?.id === productionSelection.projectId &&
-    activeProject.productionWorkspace?.active === productionSelection.revisionId ? productionSelection : null;
-  const saveProductionProduct = async (selection: ProductionSelection, product: Product) => {
+  const activeWorkspace = activeProject?.productionWorkspace;
+  const activeRevision = activeWorkspace ? activeWorkspace.revisions[activeWorkspace.active] : undefined;
+
+  const selectedWork = (() => {
+    if (!activeProject || !activeWorkspace || !activeRevision || !selectedItemId) return null;
+    if (selectedItemId.projectId !== activeProject.id || selectedItemId.revisionId !== activeWorkspace.active) {
+      return null;
+    }
+    const item = activeRevision.envelope.payload.items.find(entry => entry.itemId === selectedItemId.itemId);
+    const work = activeRevision.items[selectedItemId.itemId];
+    if (!item || !work) return null;
+    const groups = groupProductionItems(activeRevision.envelope.payload);
+    const placements = groups.flatMap(g => g.items).find(g => g.item.itemId === item.itemId)?.placements ?? [];
+    const saved = productForItem(activeProject.id, work, products);
+    const nextItem = findNextProductionItem(groups, item.itemId, activeRevision.items);
+    return {
+      projectId: activeProject.id,
+      revisionId: activeWorkspace.active,
+      item,
+      work,
+      saved,
+      placements: placements.map(p => ({ role: p.role, packageTitle: p.packageTitle, required: p.required })),
+      nextItem: nextItem
+        ? {
+            itemId: nextItem.itemId,
+            title: nextItem.title,
+            status: activeRevision.items[nextItem.itemId]?.status ?? 'pending',
+          }
+        : null,
+    };
+  })();
+
+  const handleSelectProductionItem = (itemId: string) => {
+    if (productionWriteBlocked()) return;
+    if (!activeProject?.productionWorkspace) return;
+    setSelectedItemId({
+      projectId: activeProject.id,
+      revisionId: activeProject.productionWorkspace.active,
+      itemId,
+    });
+    setAppState(prev => ({ ...prev, activeTab: 'product-generator' }));
+  };
+
+  const prepareProductionItem = async (itemId: string, productType: ProductType) => {
+    invariant(activeProject?.productionWorkspace, 'Workspace produksi tidak tersedia.');
+    const projectId = activeProject.id;
+    const revisionId = activeProject.productionWorkspace.active;
+    const saved = await commitProduction(async snapshot => {
+      const row = snapshot.projects.find(x => x.id === projectId);
+      invariant(row?.productionWorkspace?.active === revisionId, 'Revisi produksi sudah berubah.');
+      const currentWork = row.productionWorkspace.revisions[revisionId].items[itemId];
+      invariant(currentWork, 'Item produksi tidak ditemukan.');
+      const withFormat =
+        currentWork.productType === productType
+          ? currentWork
+          : assignProductionFormat(currentWork, productType, snapshot.products, row.id);
+      const started =
+        withFormat.status === 'in_progress' && withFormat.reservedProductId
+          ? withFormat
+          : startProduction(withFormat);
+      return {
+        ...snapshot,
+        projects: snapshot.projects.map(x =>
+          x.id === row.id ? updateWorkItem(row, revisionId, itemId, () => started) : x
+        ),
+      };
+    });
+    const nextWork = saved.projects.find(p => p.id === projectId)!.productionWorkspace!.revisions[revisionId].items[itemId];
+    invariant(nextWork.reservedProductId, 'ID produk produksi gagal dibuat.');
+    return { productId: nextWork.reservedProductId };
+  };
+
+  const confirmProductionItemReady = async (itemId: string) => {
+    invariant(activeProject?.productionWorkspace, 'Workspace produksi tidak tersedia.');
+    const projectId = activeProject.id;
+    const revisionId = activeProject.productionWorkspace.active;
+    await commitProduction(async snapshot => {
+      const row = snapshot.projects.find(x => x.id === projectId);
+      invariant(row?.productionWorkspace?.active === revisionId, 'Revisi produksi sudah berubah.');
+      const currentWork = row.productionWorkspace.revisions[revisionId].items[itemId];
+      const confirmed = await confirmResult(row, currentWork, snapshot.products);
+      return {
+        ...snapshot,
+        projects: snapshot.projects.map(x =>
+          x.id === row.id ? updateWorkItem(row, revisionId, itemId, () => confirmed) : x
+        ),
+      };
+    });
+    showNotification('Item produksi dikonfirmasi siap!', 'success');
+  };
+
+  const startProductionItemReplacement = async (itemId: string) => {
+    invariant(activeProject?.productionWorkspace, 'Workspace produksi tidak tersedia.');
+    const projectId = activeProject.id;
+    const revisionId = activeProject.productionWorkspace.active;
+    await commitProduction(async snapshot => {
+      const row = snapshot.projects.find(x => x.id === projectId);
+      invariant(row?.productionWorkspace?.active === revisionId, 'Revisi produksi sudah berubah.');
+      const currentWork = row.productionWorkspace.revisions[revisionId].items[itemId];
+      const replaced = startReplacement(currentWork);
+      return {
+        ...snapshot,
+        projects: snapshot.projects.map(x =>
+          x.id === row.id ? updateWorkItem(row, revisionId, itemId, () => replaced) : x
+        ),
+      };
+    });
+  };
+
+  const saveProductionProduct = async (
+    selection: { projectId: string; revisionId: string; item: { itemId: string } },
+    product: Product,
+  ) => {
     await commitProduction(snapshot => {
-      const workspace = snapshot.projects.find(p => p.id === selection.projectId)?.productionWorkspace;
+      const row = snapshot.projects.find(p => p.id === selection.projectId);
+      const workspace = row?.productionWorkspace;
       const work = workspace?.revisions[selection.revisionId]?.items[selection.item.itemId];
-      invariant(workspace?.active === selection.revisionId && work?.status === "in_progress" &&
-        work.reservedProductId === product.id && product.projectId === selection.projectId && product.type === work.productType,
-      "Hasil tidak dapat dikaitkan ke revisi dan item aktif.");
       const existing = snapshot.products.find(p => p.id === product.id);
-      invariant(!existing || (existing.projectId === product.projectId && existing.type === product.type &&
-        existing.content === product.content), "Produk dengan ID ini sudah tersimpan. Buka hasil yang ada.");
+      if (existing) {
+        const expectedId = work?.fulfillment === 'produce_apf' ? work.reservedProductId : work?.productId;
+        invariant(
+          workspace?.active === selection.revisionId &&
+            work &&
+            expectedId === product.id &&
+            (work.fulfillment === 'existing_apf' || work.status === 'in_progress' || work.status === 'needs_review' || work.status === 'ready') &&
+            (work.fulfillment !== 'produce_apf' || product.projectId === selection.projectId) &&
+            product.type === work.productType &&
+            existing.projectId === product.projectId &&
+            existing.type === product.type &&
+            existing.content === product.content,
+          'Produk dengan ID ini sudah tersimpan. Buka hasil yang ada.',
+        );
+        const nextProjects =
+          work.status === 'ready' && row
+            ? snapshot.projects.map(p =>
+                p.id === row.id
+                  ? updateWorkItem(row, selection.revisionId, selection.item.itemId, current => ({
+                      ...current,
+                      status: 'needs_review',
+                    }))
+                  : p
+              )
+            : snapshot.projects;
+        return {
+          ...snapshot,
+          projects: nextProjects,
+          products: [product, ...snapshot.products.filter(p => p.id !== product.id)],
+        };
+      }
+      invariant(
+        workspace?.active === selection.revisionId &&
+          work?.status === 'in_progress' &&
+          work.reservedProductId === product.id &&
+          product.projectId === selection.projectId &&
+          product.type === work.productType,
+        'Hasil tidak dapat dikaitkan ke revisi dan item aktif.',
+      );
       return { ...snapshot, products: [product, ...snapshot.products.filter(p => p.id !== product.id)] };
     });
   };
@@ -711,18 +903,30 @@ export default function App() {
       {/* ALCO Standard Collapsible Sidebar (Section 7 & 8) */}
       <Sidebar
         activeTab={appState.activeTab}
-        setActiveTab={(tab) => setAppState(prev => ({ ...prev, activeTab: tab }))}
+        setActiveTab={tab => {
+          if (productionWriteBlocked()) return;
+          setAppState(prev => ({ ...prev, activeTab: tab }));
+        }}
         isCollapsed={isSidebarCollapsed}
         onToggleCollapse={handleToggleSidebar}
         activeProject={activeProject || null}
         projects={projects}
         onSelectProject={handleSelectProject}
-        onOpenNewProject={() => setShowNewProjectModal(true)}
+        onOpenNewProject={() => {
+          if (productionWriteBlocked()) return;
+          setShowNewProjectModal(true);
+        }}
         activeLicense={activeLicense}
         onOpenLicenseModal={() => setShowLicenseModal(true)}
         onOpenApiSetup={() => setShowApiSetup(true)}
         hasApiKey={hasApiKey}
-        onOpenImportModal={() => setShowImportModal(true)}
+        onOpenImportModal={() => {
+          if (productionWriteBlocked()) return;
+          setShowImportModal(true);
+        }}
+        activeProductionItemId={selectedWork?.item.itemId ?? null}
+        onSelectProductionItem={handleSelectProductionItem}
+        isProductionBusy={isProductionBusy}
       />
 
       {/* Main App Column: Top Header + Workspace (Section 7 & 9) */}
@@ -819,24 +1023,77 @@ export default function App() {
             onPreviewPlan={reviewImportedPlan}
             showImportModal={showImportModal}
             setShowImportModal={setShowImportModal}
+            isProductionBusy={isProductionBusy}
           />
           {offerPreview && offerMatch && <OfferHandoffReview preview={offerPreview} projects={offerMatch.candidates}
             uuidConflict={offerMatch.uuidConflict} identical={offerMatch.identical}
             onOpen={id => openOfferProject(id, 'brand-intelligence')} onAccept={acceptOffer} onCancel={() => setOfferPreview(null)} />}
-          <ProductionWorkspacePanel project={activeProject} products={products} commit={commitProduction}
-            review={planReview} onCloseReview={() => setPlanReview(null)}
-            onChoose={(itemId, choice) => setPlanReview(current => current && {
-              ...current, choices: { ...current.choices, [itemId]: choice },
-            })}
-            onFolder={desktopDatabase?.resolveProjectOutput && activeProject ? () => void handleOpenProjectOutput(activeProject) : undefined}
-            onOpen={id => { setProductionSelection(null); openOfferProject(id); }}
-            onGenerate={selection => {
-              setProductionSelection(selection);
-              setAppState(state => ({ ...state, activeTab: "product-generator" }));
-            }} />
-          {desktopDatabase?.resolveProjectOutput && activeProject && !activeProject.productionWorkspace && <button type="button"
-            className="rounded-xl border px-3 py-2 text-xs font-semibold"
-            onClick={() => void handleOpenProjectOutput(activeProject)}>Buka Folder Proyek</button>}
+          {planReview && (
+            <PlanReviewModal
+              preview={planReview.preview}
+              choices={planReview.choices}
+              existingItemIds={new Set(planReview.existingItemIds)}
+              products={products}
+              commit={commitProduction}
+              onChoose={(itemId, choice) =>
+                setPlanReview(current =>
+                  current && {
+                    ...current,
+                    choices: { ...current.choices, [itemId]: choice },
+                  },
+                )
+              }
+              onClose={() => setPlanReview(null)}
+              onAccepted={(id, firstItemId) => {
+                openOfferProject(id, 'product-generator');
+                setSelectedItemId(current => {
+                  const target = firstItemId;
+                  if (!target) return null;
+                  return {
+                    projectId: id,
+                    revisionId: planReview.preview.envelope.payload.offerRevisionId,
+                    itemId: target,
+                  };
+                });
+                showNotification('Production Plan ACS berhasil diaktifkan.', 'success');
+              }}
+            />
+          )}
+          {activeProject?.productionWorkspace && (
+            <ProductionSummaryBar
+              project={activeProject}
+              products={products}
+              isBusy={isProductionBusy}
+              onOpenReportModal={() => setShowReportModal(true)}
+              onOpenFolder={
+                desktopDatabase?.resolveProjectOutput
+                  ? () => void handleOpenProjectOutput(activeProject)
+                  : undefined
+              }
+            />
+          )}
+          {showReportModal && activeProject?.productionWorkspace && (
+            <ProductionReportModal
+              project={activeProject}
+              products={products}
+              commit={commitProduction}
+              onClose={() => setShowReportModal(false)}
+              onDownloaded={() =>
+                showNotification('Production Report berhasil diunduh.', 'success')
+              }
+            />
+          )}
+          {desktopDatabase?.resolveProjectOutput && activeProject && !activeProject.productionWorkspace && (
+            <button
+              type="button"
+              disabled={isProductionBusy}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface2)] disabled:opacity-50 px-3.5 py-2 text-xs font-semibold text-[var(--text)] transition-all cursor-pointer"
+              onClick={() => void handleOpenProjectOutput(activeProject)}
+            >
+              <FolderOpen className="w-3.5 h-3.5 text-[var(--accent)]" />
+              <span>Buka Folder Proyek</span>
+            </button>
+          )}
           {desktopDatabase && <LocalBackupPanel projectId={selectedProjectId} onRestore={restoreLocalBackup}
             isSaved={!storageError && desktopState === lastVerifiedDesktopState} />}
 
@@ -866,7 +1123,7 @@ export default function App() {
                     exit={{ opacity: 0, y: 10 }}
                   >
                     <ProductGenerator
-                      key={selectedWork?.work.reservedProductId ?? activeProject.id}
+                      key={selectedWork ? `${activeProject.id}:${selectedWork.revisionId}:${selectedWork.item.itemId}` : activeProject.id}
                       activeProject={selectedWork ? {
                         ...activeProject,
                         brandIntelligence: activeProject.productionWorkspace!.revisions[selectedWork.revisionId].brandIntelligence,
@@ -874,9 +1131,25 @@ export default function App() {
                       appState={appState}
                       setAppState={setAppState}
                       productionItem={selectedWork ? {
-                        ...selectedWork.item, productType: selectedWork.work.productType!, productId: selectedWork.work.reservedProductId!,
-                        saved: products.find(p => p.id === selectedWork.work.reservedProductId),
+                        itemId: selectedWork.item.itemId,
+                        title: selectedWork.item.title,
+                        description: selectedWork.item.description,
+                        fulfillment: selectedWork.work.fulfillment,
+                        status: selectedWork.work.status,
+                        productType: selectedWork.work.productType,
+                        productId: selectedWork.work.reservedProductId ?? selectedWork.work.productId,
+                        externalNote: selectedWork.work.externalNote,
+                        placements: selectedWork.placements,
+                        saved: selectedWork.saved,
+                        nextItem: selectedWork.nextItem,
                       } : undefined}
+                      onPrepareProduction={selectedWork ? prepareProductionItem : undefined}
+                      onConfirmReady={selectedWork ? confirmProductionItemReady : undefined}
+                      onStartReplacement={selectedWork ? startProductionItemReplacement : undefined}
+                      onSelectNextItem={selectedWork ? handleSelectProductionItem : undefined}
+                      onExitProductionItem={selectedWork ? () => setSelectedItemId(null) : undefined}
+                      onOpenReportModal={selectedWork ? () => setShowReportModal(true) : undefined}
+                      isProductionBusy={isProductionBusy}
                       onSaveNewProduct={selectedWork ? product => saveProductionProduct(selectedWork, product) : handleSaveProduct}
                       showNotification={showNotification}
                       waitWithCountdown={waitWithCountdown}

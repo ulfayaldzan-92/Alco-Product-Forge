@@ -110,6 +110,7 @@ interface ProjectSelectorProps {
   onPreviewPlan: (preview: PlanPreview) => void;
   showImportModal: boolean;
   setShowImportModal: (open: boolean) => void;
+  isProductionBusy?: boolean;
 }
 
 export const ProjectSelector: React.FC<ProjectSelectorProps> = ({
@@ -125,6 +126,7 @@ export const ProjectSelector: React.FC<ProjectSelectorProps> = ({
   onPreviewPlan,
   showImportModal,
   setShowImportModal,
+  isProductionBusy = false,
 }) => {
   const [newProjectName, setNewProjectName] = useState('');
   const [isCreating, setIsCreating] = useState(false);
@@ -329,8 +331,9 @@ export const ProjectSelector: React.FC<ProjectSelectorProps> = ({
           <div className="relative mt-1 sm:mt-0">
             <select
               value={selectedProjectId || ''}
+              disabled={isProductionBusy}
               onChange={(e) => onSelectProject(e.target.value)}
-              className="bg-[var(--surface2)] text-[var(--text)] text-sm font-medium border border-[var(--border)] rounded-xl py-2 px-3 pr-8 focus:outline-none focus:ring-1 focus:ring-[var(--accent)] cursor-pointer"
+              className="bg-[var(--surface2)] text-[var(--text)] text-sm font-medium border border-[var(--border)] rounded-xl py-2 px-3 pr-8 focus:outline-none focus:ring-1 focus:ring-[var(--accent)] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <option value="" disabled>-- Pilih Project --</option>
               {projects.map((proj) => (
@@ -346,7 +349,8 @@ export const ProjectSelector: React.FC<ProjectSelectorProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={() => setIsCreating(true)}
-            className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#2563EB] text-white hover:bg-[#1D4ED8] rounded-xl transition-all shadow-sm"
+            disabled={isProductionBusy}
+            className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#2563EB] text-white hover:bg-[#1D4ED8] disabled:opacity-50 rounded-xl transition-all shadow-sm cursor-pointer disabled:cursor-not-allowed"
           >
             <Plus className="w-3.5 h-3.5" />
             Project Baru
@@ -354,7 +358,8 @@ export const ProjectSelector: React.FC<ProjectSelectorProps> = ({
 
           <button
             onClick={() => setShowImportModal(true)}
-            className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[var(--surface2)] text-[var(--text)] hover:bg-[var(--surface3)] border border-[var(--border)] rounded-xl transition-all"
+            disabled={isProductionBusy}
+            className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[var(--surface2)] text-[var(--text)] hover:bg-[var(--surface3)] disabled:opacity-50 border border-[var(--border)] rounded-xl transition-all cursor-pointer disabled:cursor-not-allowed"
           >
             <Upload className="w-3.5 h-3.5 text-[var(--accent)]" />
             Impor JSON
@@ -371,12 +376,13 @@ export const ProjectSelector: React.FC<ProjectSelectorProps> = ({
 
           {activeProject && projects.length > 1 && (
             <button
+              disabled={isProductionBusy}
               onClick={() => {
                 if (confirm(`Yakin ingin menghapus seluruh data project "${activeProject.name}"?`)) {
                   onDeleteProject(activeProject.id);
                 }
               }}
-              className="p-2 text-[var(--error)] hover:bg-[var(--surface2)] rounded-xl transition-all border border-transparent hover:border-[var(--border)]"
+              className="p-2 text-[var(--error)] hover:bg-[var(--surface2)] disabled:opacity-50 rounded-xl transition-all border border-transparent hover:border-[var(--border)] cursor-pointer disabled:cursor-not-allowed"
               title="Hapus project saat ini"
             >
               <Trash2 className="w-4 h-4" />
