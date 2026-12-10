@@ -1,5 +1,5 @@
 import { readOfferHandoff } from "./offerHandoff";
-import { fingerprint, invariant, productTypes, readPlan, sha,
+import { canonical, fingerprint, invariant, productTypes, readPlan, sha,
   type Envelope, type Fulfillment, type ItemStatus, type Plan, type ProductionType } from "./productionWire";
 import type { BrandIntelligence, Product, Project } from "../types";
 import type { SavedReport } from "./productionReport";
@@ -68,17 +68,43 @@ export function validateDecision(choice: Decision | undefined, products: Product
   return choice;
 }
 
+export function fulfillmentDecision(item: WorkItem): Decision {
+  return {
+    fulfillment: item.fulfillment,
+    ...(item.productType ? { productType: item.productType } : {}),
+    ...(item.fulfillment === "existing_apf" && item.productId ? { productId: item.productId } : {}),
+    ...(item.fulfillment === "external" && item.externalNote ? { externalNote: item.externalNote } : {}),
+  };
+}
+
+function productionContext(plan: Plan) {
+  return canonical({
+    brand: plan.brand, audience: plan.audience, usp: plan.usp, positioning: plan.positioning, toneOfVoice: plan.toneOfVoice,
+    mainOffer: plan.offer.mainOffer, promise: plan.offer.promise, mechanism: plan.offer.mechanism, constraints: plan.offer.constraints,
+    transformation: plan.context?.transformation, deliveryNotes: plan.context?.deliveryNotes,
+  });
+}
+
 export function acceptPlan(preview: PlanPreview, projects: Project[], products: Product[], decisions: Record<string, Decision>) {
   const { project, identical } = matchPlan(preview, projects);
   if (identical) return project!;
   const plan = preview.envelope.payload;
   const workspace = project?.productionWorkspace;
   const previous = workspace?.revisions[workspace.active];
+  const previousPlan = previous?.envelope.payload;
+  const sameContext = previousPlan && productionContext(previousPlan) === productionContext(plan);
   const items = Object.fromEntries(plan.items.map(item => {
     const review = validateDecision(decisions[item.itemId], products);
     const old = previous?.items[item.itemId];
+    if (!old) return [item.itemId, { ...review, status: "pending" } satisfies WorkItem];
+    const sameDecision = canonical(fulfillmentDecision(old)) === canonical(review);
+    const unchanged = sameContext && sameDecision &&
+      canonical(previousPlan?.items.find(prior => prior.itemId === item.itemId)) === canonical(item);
+    const productMissing = old.status === "ready" && old.fulfillment !== "external" &&
+      !productForItem(project!.id, old, products);
     return [item.itemId, {
-      ...review, status: old?.resultRevisionId ? "needs_review" : "pending",
+      ...(sameDecision ? old : review),
+      status: unchanged && !productMissing ? old.status : "needs_review",
     } satisfies WorkItem];
   }));
   const now = Date.now();
@@ -106,6 +132,13 @@ export function updateWorkItem(project: Project, revisionId: string, itemId: str
 export function startProduction(item: WorkItem) {
   invariant(item.fulfillment === "produce_apf" && item.productType && item.status !== "ready", "Item ini tidak dapat mulai diproduksi.");
   return { ...item, status: "in_progress" as const, reservedProductId: item.reservedProductId ?? crypto.randomUUID() };
+}
+
+export function startReplacement(item: WorkItem) {
+  invariant(item.fulfillment === "produce_apf" && item.status === "needs_review" && item.reservedProductId,
+    "Produksi pengganti hanya tersedia untuk hasil APF yang perlu direview.");
+  const { productId, reservedProductId, resultRevisionId, resultFingerprint, ...decision } = item;
+  return startProduction(decision);
 }
 
 export function productForItem(projectId: string, item: WorkItem, products: Product[]) {

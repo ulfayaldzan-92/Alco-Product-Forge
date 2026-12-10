@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { Product, Project } from "../types";
 import type { ForgeBackup } from "../lib/forgeBackup";
 import { invariant, productTypes, type Item } from "../lib/productionWire";
-import { acceptPlan, confirmResult, matchPlan, previewPlan, productForItem, startProduction, updateWorkItem,
+import { acceptPlan, confirmResult, fulfillmentDecision, matchPlan, previewPlan, productForItem, startProduction, startReplacement, updateWorkItem,
   type Decision, type PlanPreview, type WorkItem } from "../lib/productionWorkspace";
 import { prepareReport } from "../lib/productionReport";
 
@@ -28,18 +28,23 @@ export function ProductionWorkspacePanel({ project, projects, products, commit, 
     catch (e) { setError(e instanceof Error ? e.message : "Operasi produksi gagal."); }
     finally { setBusy(false); }
   };
-  const update = async (item: Item, action: "start" | "ready") => {
+  const update = async (item: Item, action: "start" | "replace" | "ready") => {
     invariant(project && workspace, "Workspace produksi tidak tersedia.");
     const revisionId = workspace.active;
     const saved = await commit(async snapshot => {
       const row = snapshot.projects.find(x => x.id === project.id);
       invariant(row?.productionWorkspace?.active === revisionId, "Revisi produksi sudah berubah.");
       const work = row.productionWorkspace.revisions[revisionId].items[item.itemId];
-      const next = action === "start" ? startProduction(work) : await confirmResult(row, work, snapshot.products);
+      const currentProduct = productForItem(row.id, work, snapshot.products);
+      invariant(action !== "start" || currentProduct || work.status !== "needs_review" || !work.reservedProductId,
+        "Tinjau hasil lama atau mulai produksi pengganti.");
+      const next = action === "ready" ? await confirmResult(row, work, snapshot.products)
+        : action === "replace" ? startReplacement(work)
+        : currentProduct ? work : startProduction(work);
       return { ...snapshot, projects: snapshot.projects.map(x => x.id === row.id
         ? updateWorkItem(row, revisionId, item.itemId, () => next) : x) };
     });
-    if (action === "start") {
+    if (action !== "ready") {
       const work = saved.projects.find(p => p.id === project.id)!.productionWorkspace!.revisions[revisionId].items[item.itemId];
       onGenerate({ projectId: project.id, revisionId, item, work });
     }
@@ -55,7 +60,10 @@ export function ProductionWorkspacePanel({ project, projects, products, commit, 
         const parsed = await previewPlan(await file.text());
         const match = matchPlan(parsed, projects);
         if (match.identical) { onOpen(match.project!.id); return; }
-        setChoices({});
+        const previous = match.project?.productionWorkspace;
+        const work = previous?.revisions[previous.active].items;
+        setChoices(Object.fromEntries(parsed.envelope.payload.items.flatMap(item =>
+          work?.[item.itemId] ? [[item.itemId, fulfillmentDecision(work[item.itemId])]] : [])));
         setPending(parsed);
       });
     }} /></label>
@@ -118,8 +126,13 @@ export function ProductionWorkspacePanel({ project, projects, products, commit, 
           <strong>{item.title}</strong> · {work.status} · {work.fulfillment}
           {product && <span> · {product.title}</span>}
           {work.fulfillment === "produce_apf" && work.status !== "ready" &&
+            (product || work.status !== "needs_review" || !work.reservedProductId) &&
             <button type="button" className="ml-2" disabled={busy} onClick={() => void run(() => update(item, "start"))}>
               {product ? "Buka hasil" : work.status === "in_progress" ? "Lanjutkan produksi" : "Mulai produksi"}
+            </button>}
+          {work.reservedProductId && work.fulfillment === "produce_apf" && work.status === "needs_review" &&
+            <button type="button" className="ml-2" disabled={busy} onClick={() => void run(() => update(item, "replace"))}>
+              Produksi pengganti tanpa menghapus hasil lama
             </button>}
           {(product || work.fulfillment === "external") &&
             <button type="button" className="ml-2" disabled={busy} onClick={() => void run(() => update(item, "ready"))}>

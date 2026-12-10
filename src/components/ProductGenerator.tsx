@@ -84,8 +84,10 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
 }) => {
   // Generator UI Options
   const [productType, setProductType] = useState<ProductType>(productionItem?.productType ?? 'ebook');
-  const [titleInput, setTitleIdea] = useState(productionItem?.title ?? '');
-  const titleIdea = productionItem?.description ? titleInput + "\n" + productionItem.description : titleInput;
+  const [titleIdea, setTitleIdea] = useState(productionItem?.title ?? '');
+  const withProductionBrief = (prompt: string) => productionItem?.description
+    ? `${prompt}\n\nBrief item produksi:\n${productionItem.description}`
+    : prompt;
   const [chapters, setChapters] = useState(6);
   const [modules, setModules] = useState(5);
   const [toneIntensity, setToneIntensity] = useState(50);
@@ -167,11 +169,11 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
     Tulis dalam format Markdown yang indah dan bersahabat untuk dibaca langsung oleh pembeli produk.`;
 
     try {
-      const result = await generateContent(userPrompt, systemInstruction);
+      const result = await generateContent(withProductionBrief(userPrompt), systemInstruction);
       updateApiTimestamp();
 
       if (result) {
-        const titleOfProduct = getProductTitle(result, `${bi.brand_name} ${productType.toUpperCase()}`);
+        const titleOfProduct = productionItem?.title ?? getProductTitle(result, `${bi.brand_name} ${productType.toUpperCase()}`);
         
         const newProd: Product = {
           id: productionItem?.productId ?? `prod_${Date.now()}`,
@@ -227,7 +229,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
       Jumlah bab yang diinginkan: ${chapters}.
       Berikan output JSON murni tanpa markdown blocks lain.`;
 
-      const response = await generateContent(listPrompt, listInstruction);
+      const response = await generateContent(withProductionBrief(listPrompt), listInstruction);
       updateApiTimestamp();
 
       let chapterTitles: string[] = [];
@@ -246,7 +248,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
       const finalChapters = chapterTitles.slice(0, chapters);
       setAppState(prev => ({ ...prev, totalChaptersToBuild: finalChapters.length }));
 
-      let completeEbookMarkdown = `# ${titleInput || `${bi.brand_name} Masterclass`}\n\n`;
+      let completeEbookMarkdown = `# ${titleIdea || `${bi.brand_name} Masterclass`}\n\n`;
       completeEbookMarkdown += `*Sebuah E-Book Premium Persembahan dari ${bi.brand_name}*\n\n---\n\n`;
       completeEbookMarkdown += `## Daftar Isi\n\n`;
       finalChapters.forEach((t, index) => {
@@ -285,7 +287,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
 
         Gunakan taktik penjelasan teoritis, analogi pemicu imajinasi, studi kasus kehidupan nyata, dan akhiri dengan lembar latihan kerja praktis khusus untuk Bab ${i + 1} ini. JANGAN membuat kesimpulan pendek, tuliskan Bab ini selengkap mungkin.`;
 
-        const chapterContent = await generateContent(writerPrompt, writerInstruction);
+        const chapterContent = await generateContent(withProductionBrief(writerPrompt), writerInstruction);
         updateApiTimestamp();
 
         completeEbookMarkdown += `## Bab ${i + 1}: ${titleOfChapter}\n\n`;
@@ -299,7 +301,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
       completeEbookMarkdown += `### 🎁 ${bi.offer}\n\n`;
       completeEbookMarkdown += `Hubungi kami sekarang untuk mengambil kuota terbatas Anda dan tingkatkan level bisnis Anda bersama ${bi.brand_name}!\n`;
 
-      const titleOfProduct = getProductTitle(completeEbookMarkdown, `${bi.brand_name} Masterclass`);
+      const titleOfProduct = productionItem?.title ?? getProductTitle(completeEbookMarkdown, `${bi.brand_name} Masterclass`);
 
       const newProd: Product = {
         id: productionItem?.productId ?? `prod_${Date.now()}`,
@@ -675,7 +677,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
               <input
                 type="text"
                 placeholder="misal: Rahasia Renovasi Estetik Tanpa Boncos"
-                value={titleInput}
+                value={titleIdea}
                 readOnly={!!productionItem}
                 onChange={(e) => setTitleIdea(e.target.value)}
                 className="w-full bg-[var(--surface2)] text-[var(--text)] text-sm border border-[var(--border)] rounded-xl px-3 py-2.5 focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"

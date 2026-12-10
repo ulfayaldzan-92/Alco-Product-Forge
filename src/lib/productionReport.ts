@@ -5,6 +5,47 @@ import type { Product, Project } from "../types";
 
 export type SavedReport = { signature: string; envelope: Envelope<Report> };
 
+const summaryHeading = /^(?:ringkasan(?: produk)?|ikhtisar|rangkuman|summary|overview|executive summary|abstract)$/i;
+const navigationHeading = /^(?:daftar isi|table of contents)$/i;
+const plainText = (line: string) => line.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+  .replace(/<[^>]*>/g, "").replace(/[*_`]/g, "").replace(/\s+/g, " ").trim();
+
+export function describeStoredProduct(content: string): Pick<ProductionResult, "productSummary" | "scope"> {
+  const headings = new Set<string>();
+  const paragraphs: { text: string; summary: boolean }[] = [];
+  let lines: string[] = [];
+  let fenced = false;
+  let section = "";
+  const flush = () => {
+    const text = plainText(lines.join(" "));
+    if (text.length >= 60 && !navigationHeading.test(section) && !/https?:\/\/|\b(?:Bearer|api[_ -]?key|token)\s*[:=]/i.test(text)) {
+      paragraphs.push({ text, summary: summaryHeading.test(section) });
+    }
+    lines = [];
+  };
+  for (const line of content.split(/\r?\n/)) {
+    if (/^ {0,3}(?:```|~~~)/.test(line)) { flush(); fenced = !fenced; continue; }
+    if (fenced) continue;
+    const heading = /^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
+    if (heading) {
+      flush();
+      section = plainText(heading[2]);
+      if (heading[1].length > 1 && section && section.length <= 100 &&
+        !summaryHeading.test(section) && !navigationHeading.test(section)) headings.add(section);
+      continue;
+    }
+    if (!line.trim() || /^\s*(?:[-*+]\s|\d+[.)]\s|>|\|)|^(?: {4}|\t)/.test(line)) { flush(); continue; }
+    lines.push(line);
+  }
+  flush();
+  const paragraph = paragraphs.find(p => p.summary) ?? paragraphs[0];
+  const excerpt = paragraph && (paragraph.text.length <= 280 ? paragraph.text : paragraph.text.slice(0, 280).replace(/\s+\S*$/, "") + "…");
+  return {
+    ...(excerpt && excerpt !== plainText(content) ? { productSummary: excerpt } : {}),
+    ...(headings.size ? { scope: [...headings].slice(0, 8).join(" · ") } : {}),
+  };
+}
+
 export async function prepareReport(project: Project, products: Product[], packageIds: string[]) {
   const ws = project.productionWorkspace;
   invariant(ws, "Workspace produksi tidak ditemukan.");
@@ -23,6 +64,7 @@ export async function prepareReport(project: Project, products: Product[], packa
     }
     if (!product) return { ...base, resultRevisionId: work.resultRevisionId, externalNote: work.externalNote };
     return { ...base, resultRevisionId: work.resultRevisionId, product: { id: product.id, title: product.title, type: product.type },
+      ...describeStoredProduct(product.content),
       readiness: { content: !!product.content.trim(), cover: !!product.coverImage,
         audioPreview: !!product.audioUrl, marketingKit: !!product.marketingKit?.trim() },
     };
