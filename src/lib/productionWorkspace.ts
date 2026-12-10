@@ -20,7 +20,13 @@ export async function previewPlan(raw: string) {
   const { ecosystemProjectId, productionPlanId, offerRevisionId, offerMode, items, packages, offerDetails, ...payload } = envelope.payload;
   const legacy = { ...envelope, version: "1.0.0", payload };
   const summary = await readOfferHandoff({ envelope: legacy, checksum: await sha(JSON.stringify(legacy)) });
-  return { envelope, checksum, summary };
+  const bonusIds = new Set(packages.flatMap(pkg => pkg.placements.filter(entry => entry.role === "bonus").map(entry => entry.itemId)));
+  const brandIntelligence = summary.project.brandIntelligence;
+  const blueprint = brandIntelligence.offer_blueprint;
+  const productionBrand = { ...brandIntelligence,
+    ...(blueprint ? { offer_blueprint: { ...blueprint, bonuses: items.filter(item => bonusIds.has(item.itemId)).map(item => item.title) } } : {}),
+  };
+  return { envelope, checksum, summary, productionBrand };
 }
 
 export function matchPlan(preview: PlanPreview, projects: Project[]) {
@@ -110,11 +116,11 @@ export function acceptPlan(preview: PlanPreview, projects: Project[], products: 
   const now = Date.now();
   return {
     ...(project ?? { id: crypto.randomUUID(), name: plan.sourceProject.name, createdAt: now,
-      brandIntelligence: preview.summary.project.brandIntelligence }),
+      brandIntelligence: preview.productionBrand }),
     sourceCreativeProjectId: plan.sourceProject.id, ecosystemProjectId: plan.ecosystemProjectId, updatedAt: now,
     productionWorkspace: { active: plan.offerRevisionId, revisions: {
       ...workspace?.revisions, [plan.offerRevisionId]: { envelope: preview.envelope, checksum: preview.checksum, items,
-        brandIntelligence: preview.summary.project.brandIntelligence },
+        brandIntelligence: preview.productionBrand },
     } },
   } satisfies Project;
 }

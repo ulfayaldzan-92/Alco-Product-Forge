@@ -38,6 +38,7 @@ import { LocalBackupPanel } from './components/LocalBackupPanel';
 import { BrandIntelligencePanel } from './components/BrandIntelligencePanel';
 import { ProductGenerator } from './components/ProductGenerator';
 import { ProductionWorkspacePanel, type CommitProduction, type ProductionSelection } from './components/ProductionWorkspacePanel';
+import { fulfillmentDecision, matchPlan, type Decision, type PlanPreview } from './lib/productionWorkspace';
 import { invariant, canonical } from './lib/productionWire';
 import { ProductFamilyGenerator } from './components/ProductFamilyGenerator';
 import { ProductLibrary } from './components/ProductLibrary';
@@ -226,6 +227,8 @@ export default function App() {
 
   // Prefilling configurations for triggering transitions between tabs
   const [offerPreview, setOfferPreview] = useState<OfferPreview | null>(null);
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [planReview, setPlanReview] = useState<{ preview: PlanPreview; choices: Record<string, Decision> } | null>(null);
   const [prefilledTitle, setPrefilledTitle] = useState('');
   const [prefilledType, setPrefilledType] = useState<ProductType | undefined>(undefined);
 
@@ -432,10 +435,26 @@ export default function App() {
 
   const offerMatch = offerPreview && matchOffer(offerPreview, projects);
 
-  const openOfferProject = (id: string) => {
+  const openOfferProject = (id: string, tab: 'brand-intelligence' | 'product-generator' = 'product-generator') => {
     setSelectedProjectId(id);
-    setAppState(previous => ({ ...previous, selectedProjectId: id, activeTab: 'product-generator' }));
+    setAppState(previous => ({ ...previous, selectedProjectId: id, activeTab: tab }));
     setOfferPreview(null);
+  };
+
+  const reviewImportedPlan = (preview: PlanPreview) => {
+    const match = matchPlan(preview, projects);
+    setOfferPreview(null);
+    if (match.identical && match.project) {
+      setPlanReview(null);
+      setProductionSelection(null);
+      openOfferProject(match.project.id);
+      return;
+    }
+    const previous = match.project?.productionWorkspace;
+    const work = previous?.revisions[previous.active].items;
+    const choices = Object.fromEntries(preview.envelope.payload.items.flatMap(item =>
+      work?.[item.itemId] ? [[item.itemId, fulfillmentDecision(work[item.itemId])]] : []));
+    setPlanReview({ preview, choices });
   };
 
   const acceptOffer = async (type: ProductType) => {
@@ -483,7 +502,7 @@ export default function App() {
       }
     }
     setProjects(previous => [project, ...previous]);
-    openOfferProject(project.id);
+    openOfferProject(project.id, 'brand-intelligence');
     showNotification('Offer ACS tersimpan dan terverifikasi.', 'success');
   };
 
@@ -703,9 +722,7 @@ export default function App() {
         onOpenLicenseModal={() => setShowLicenseModal(true)}
         onOpenApiSetup={() => setShowApiSetup(true)}
         hasApiKey={hasApiKey}
-        onOpenImportModal={() => {
-          showNotification('Buka tombol Import Brand Intelligence di baris project untuk upload JSON.', 'info');
-        }}
+        onOpenImportModal={() => setShowImportModal(true)}
       />
 
       {/* Main App Column: Top Header + Workspace (Section 7 & 9) */}
@@ -798,12 +815,19 @@ export default function App() {
             onCreateProject={handleCreateProject}
             onDeleteProject={handleDeleteProject}
             onImportProjects={handleImportProjects}
-            onPreviewOffer={setOfferPreview}
+            onPreviewOffer={preview => { setPlanReview(null); setOfferPreview(preview); }}
+            onPreviewPlan={reviewImportedPlan}
+            showImportModal={showImportModal}
+            setShowImportModal={setShowImportModal}
           />
           {offerPreview && offerMatch && <OfferHandoffReview preview={offerPreview} projects={offerMatch.candidates}
             uuidConflict={offerMatch.uuidConflict} identical={offerMatch.identical}
-            onOpen={openOfferProject} onAccept={acceptOffer} onCancel={() => setOfferPreview(null)} />}
-          <ProductionWorkspacePanel project={activeProject} projects={projects} products={products} commit={commitProduction}
+            onOpen={id => openOfferProject(id, 'brand-intelligence')} onAccept={acceptOffer} onCancel={() => setOfferPreview(null)} />}
+          <ProductionWorkspacePanel project={activeProject} products={products} commit={commitProduction}
+            review={planReview} onCloseReview={() => setPlanReview(null)}
+            onChoose={(itemId, choice) => setPlanReview(current => current && {
+              ...current, choices: { ...current.choices, [itemId]: choice },
+            })}
             onFolder={desktopDatabase?.resolveProjectOutput && activeProject ? () => void handleOpenProjectOutput(activeProject) : undefined}
             onOpen={id => { setProductionSelection(null); openOfferProject(id); }}
             onGenerate={selection => {

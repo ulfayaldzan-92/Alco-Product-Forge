@@ -259,10 +259,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               onClick={onOpenImportModal}
               className="w-full flex items-center gap-3 px-2.5 py-2 rounded-xl text-xs font-semibold text-[var(--text2)] hover:bg-[var(--surface2)] hover:text-[var(--text)] transition-all"
-              title="Import Blueprint dari ALCO Creative System"
+              title="Impor JSON"
             >
               <Share2 className="w-4 h-4 shrink-0 text-[#2563EB]" />
-              {!isCollapsed && <span className="truncate">Blueprint Handoff</span>}
+              {!isCollapsed && <span className="truncate">Impor JSON</span>}
             </button>
 
             {/* Lisensi ALCO */}

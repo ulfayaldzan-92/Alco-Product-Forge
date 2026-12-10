@@ -20,7 +20,9 @@ import {
 } from 'lucide-react';
 import { Project, Product, BrandIntelligence } from '../types';
 import { desktopDatabase, makeBackup, parseBackup } from '../lib/forgeBackup';
-import { isOfferHandoff, readOfferHandoff, type OfferPreview } from '../lib/offerHandoff';
+import type { OfferPreview } from '../lib/offerHandoff';
+import type { PlanPreview } from '../lib/productionWorkspace';
+import { readImportJson } from '../lib/jsonImport';
 
 function normalizeLegacyBrand(parsed: any, biSource: any): BrandIntelligence {
   // Complex ALCO Brand Intelligence mapping
@@ -105,6 +107,9 @@ interface ProjectSelectorProps {
   onDeleteProject: (id: string) => void;
   onImportProjects: (imported: Project[]) => void;
   onPreviewOffer: (preview: OfferPreview) => void;
+  onPreviewPlan: (preview: PlanPreview) => void;
+  showImportModal: boolean;
+  setShowImportModal: (open: boolean) => void;
 }
 
 export const ProjectSelector: React.FC<ProjectSelectorProps> = ({
@@ -117,10 +122,12 @@ export const ProjectSelector: React.FC<ProjectSelectorProps> = ({
   onDeleteProject,
   onImportProjects,
   onPreviewOffer,
+  onPreviewPlan,
+  showImportModal,
+  setShowImportModal,
 }) => {
   const [newProjectName, setNewProjectName] = useState('');
   const [isCreating, setIsCreating] = useState(false);
-  const [showImportModal, setShowImportModal] = useState(false);
   const [importJson, setImportJson] = useState('');
   const [importError, setImportError] = useState('');
   const [isRestoring, setIsRestoring] = useState(false);
@@ -164,9 +171,9 @@ export const ProjectSelector: React.FC<ProjectSelectorProps> = ({
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      handleFileImport(e.target.files[0]);
-    }
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (file) handleFileImport(file);
   };
 
   const handleCreate = (e: React.FormEvent) => {
@@ -191,19 +198,21 @@ export const ProjectSelector: React.FC<ProjectSelectorProps> = ({
   const handleJsonImport = async () => {
     if (isRestoring) return;
     try {
-      const parsed = JSON.parse(importJson);
-      if (isOfferHandoff(parsed)) {
-        setIsRestoring(true);
-        if (new TextEncoder().encode(importJson).length > 10 * 1024 * 1024) throw new Error('Handoff melebihi batas 10 MiB.');
-        onPreviewOffer(await readOfferHandoff(parsed));
+      setIsRestoring(true);
+      setImportError('');
+      const input = await readImportJson(importJson);
+      if (input.kind !== 'local') {
+        if (input.kind === 'plan') onPreviewPlan(input.preview);
+        else onPreviewOffer(input.preview);
         setShowImportModal(false);
         setImportJson('');
         setImportError('');
         return;
       }
-      if (parsed && typeof parsed === 'object' && ('schemaVersion' in parsed || 'appId' in parsed) &&
+      const parsed = input.value;
+      if (!parsed || typeof parsed !== 'object') throw new Error('JSON harus berisi objek atau daftar proyek.');
+      if (('schemaVersion' in parsed || 'appId' in parsed) &&
           ('projects' in parsed || 'products' in parsed)) {
-        setIsRestoring(true);
         if (!await onImportDatabase(parseBackup(parsed))) return;
         setShowImportModal(false);
         setImportJson('');
@@ -348,7 +357,7 @@ export const ProjectSelector: React.FC<ProjectSelectorProps> = ({
             className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[var(--surface2)] text-[var(--text)] hover:bg-[var(--surface3)] border border-[var(--border)] rounded-xl transition-all"
           >
             <Upload className="w-3.5 h-3.5 text-[var(--accent)]" />
-            Import Brand Intelligence (JSON)
+            Impor JSON
           </button>
 
           {!desktopDatabase && <button
@@ -425,9 +434,10 @@ export const ProjectSelector: React.FC<ProjectSelectorProps> = ({
               <div className="flex items-center justify-between mb-3">
                 <div className="flex items-center gap-1.5 text-lg font-bold font-display">
                   <Upload className="w-5 h-5 text-[var(--accent)]" />
-                  <span>Import Data Brand Intelligence</span>
+                  <span>Impor JSON</span>
                 </div>
                 <button
+                  disabled={isRestoring}
                   onClick={() => {
                     setShowImportModal(false);
                     setImportJson('');
@@ -440,7 +450,7 @@ export const ProjectSelector: React.FC<ProjectSelectorProps> = ({
               </div>
 
               <p className="text-xs text-[var(--text2)] leading-relaxed mb-4">
-                Unggah file JSON Brand Intelligence dari <strong>ALCO Creative System</strong> atau file backup database di bawah ini. Anda juga bisa menempelkannya secara manual.
+                Pilih Production Plan, Offer atau Brand Intelligence dari ACS, atau backup APF. Anda juga dapat menempelkan JSON.
               </p>
 
               <div className="flex-1 flex flex-col gap-3 min-h-0 mb-4 overflow-y-auto pr-1">
@@ -455,22 +465,20 @@ export const ProjectSelector: React.FC<ProjectSelectorProps> = ({
                       ? 'border-[var(--accent)] bg-[var(--accent3)]'
                       : 'border-[var(--border)] bg-[var(--surface2)] hover:border-[var(--accent)]'
                   }`}
-                  onClick={() => document.getElementById('bi-file-input')?.click()}
                 >
                   <input
                     type="file"
                     id="bi-file-input"
-                    accept=".json"
+                    accept=".json,application/json"
                     onChange={handleFileChange}
                     className="hidden"
                   />
                   <Upload className="w-8 h-8 text-[var(--accent)] mb-1" />
-                  <p className="text-xs font-bold text-[var(--text)]">
+                  <button type="button" disabled={isRestoring}
+                    onClick={() => document.getElementById('bi-file-input')?.click()}
+                    className="cursor-pointer rounded-lg px-2 py-1 text-xs font-bold text-[var(--text)] focus-visible:ring-2 focus-visible:ring-[var(--accent)]">
                     {isDragging ? "Lepaskan file di sini..." : "Pilih File JSON / Seret & Lepas Di Sini"}
-                  </p>
-                  <p className="text-[10px] text-[var(--text3)]">
-                    Mendukung file .json format Aladzan Corpora (ALCO)
-                  </p>
+                  </button>
                 </div>
 
                 <div className="text-center text-[10px] uppercase font-bold tracking-widest text-[var(--text3)] my-1">
@@ -504,6 +512,7 @@ export const ProjectSelector: React.FC<ProjectSelectorProps> = ({
 
                 <div className="flex items-center gap-2">
                   <button
+                    disabled={isRestoring}
                     onClick={() => {
                       setShowImportModal(false);
                       setImportJson('');

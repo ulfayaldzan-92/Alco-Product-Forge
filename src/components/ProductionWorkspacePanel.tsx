@@ -1,20 +1,32 @@
 import { useState } from "react";
 import type { Product, Project } from "../types";
 import type { ForgeBackup } from "../lib/forgeBackup";
-import { invariant, productTypes, type Item } from "../lib/productionWire";
-import { acceptPlan, confirmResult, fulfillmentDecision, matchPlan, previewPlan, productForItem, startProduction, startReplacement, updateWorkItem,
+import { invariant, productTypes, type Item, type Package, type Role } from "../lib/productionWire";
+import { acceptPlan, confirmResult, productForItem, startProduction, startReplacement, updateWorkItem,
   type Decision, type PlanPreview, type WorkItem } from "../lib/productionWorkspace";
 import { prepareReport } from "../lib/productionReport";
 
 export type CommitProduction = (prepare: (snapshot: ForgeBackup) => ForgeBackup | Promise<ForgeBackup>) => Promise<ForgeBackup>;
 export type ProductionSelection = { projectId: string; revisionId: string; item: Item; work: WorkItem };
 
-export function ProductionWorkspacePanel({ project, projects, products, commit, onOpen, onGenerate, onFolder }: {
-  project?: Project; projects: Project[]; products: Product[]; commit: CommitProduction;
+const roleLabels: Record<Role, string> = { main: "Produk utama", bonus: "Bonus", bump: "Order bump", upsell: "Upsell" };
+const controlClass = "rounded-lg border border-[var(--border)] bg-[var(--surface2)] px-3 py-2 text-sm text-[var(--text)]";
+const buttonClass = controlClass + " hover:border-[var(--accent)] disabled:opacity-50";
+
+function ItemPlacements({ itemId, packages }: { itemId: string; packages: Package[] }) {
+  return <ul className="text-xs text-[var(--text2)]">
+    {packages.flatMap(pkg => pkg.placements.filter(entry => entry.itemId === itemId).map(entry =>
+      <li key={pkg.packageId + entry.role}>{roleLabels[entry.role]} · {pkg.title}{entry.required ? " (wajib)" : ""}</li>))}
+  </ul>;
+}
+
+export function ProductionWorkspacePanel({ project, products, commit, review, onCloseReview, onChoose, onOpen, onGenerate, onFolder }: {
+  project?: Project; products: Product[]; commit: CommitProduction;
+  review: { preview: PlanPreview; choices: Record<string, Decision> } | null;
+  onCloseReview: () => void; onChoose: (itemId: string, choice: Decision) => void;
   onOpen: (id: string) => void; onGenerate: (selection: ProductionSelection) => void; onFolder?: () => void;
 }) {
-  const [pending, setPending] = useState<PlanPreview | null>(null);
-  const [choices, setChoices] = useState<Record<string, Decision>>({});
+  const pending = review?.preview;
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [selectedPackages, setSelectedPackages] = useState<Record<string, string[]>>({});
@@ -49,41 +61,26 @@ export function ProductionWorkspacePanel({ project, projects, products, commit, 
       onGenerate({ projectId: project.id, revisionId, item, work });
     }
   };
-  return <section className="space-y-3 rounded-xl border border-[var(--border)] p-4">
+  if (!pending && !active) return null;
+  return <section className="space-y-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 text-[var(--text)]">
     <h3 className="font-semibold">Production Plan ACS</h3>
-    <label>Impor Production Plan (.json) <input type="file" accept=".json,application/json" disabled={busy} onChange={event => {
-      const file = event.target.files?.[0];
-      event.target.value = "";
-      if (file) void run(async () => {
-        setPending(null);
-        invariant(file.size <= 10 * 1024 * 1024, "Handoff melebihi batas 10 MiB.");
-        const parsed = await previewPlan(await file.text());
-        const match = matchPlan(parsed, projects);
-        if (match.identical) { onOpen(match.project!.id); return; }
-        const previous = match.project?.productionWorkspace;
-        const work = previous?.revisions[previous.active].items;
-        setChoices(Object.fromEntries(parsed.envelope.payload.items.flatMap(item =>
-          work?.[item.itemId] ? [[item.itemId, fulfillmentDecision(work[item.itemId])]] : [])));
-        setPending(parsed);
-      });
-    }} /></label>
     {error && <p role="alert">{error}</p>}
-    {pending && <div className="space-y-2 rounded border p-3">
+    {review && pending && <div className="space-y-2 rounded-lg border border-[var(--border)] p-3">
       <h4>Review {pending.envelope.payload.sourceProject.name} · {pending.envelope.payload.sourceProject.id}</h4>
       <p>{pending.envelope.payload.offer.mainOffer} · {pending.envelope.payload.offer.priceText || "Teks harga tidak tersedia"}</p>
-      <p>{pending.envelope.payload.packages.map(pkg => pkg.title).join(" · ")}</p>
       <details><summary>Rincian penawaran dan provenance</summary>
         <pre className="max-h-48 overflow-auto">{JSON.stringify({
           offer: pending.envelope.payload.offerDetails, provenance: pending.envelope.payload.provenance,
         }, null, 2)}</pre>
       </details>
       {pending.envelope.payload.items.map(item => {
-        const choice = choices[item.itemId];
-        const set = (next: Decision) => setChoices(current => ({ ...current, [item.itemId]: next }));
-        return <fieldset key={item.itemId} className="space-y-2 border p-2">
+        const choice = review.choices[item.itemId];
+        const set = (next: Decision) => onChoose(item.itemId, next);
+        return <fieldset key={item.itemId} className="space-y-2 rounded-lg border border-[var(--border)] p-3">
           <legend>{item.title}</legend>
+          <ItemPlacements itemId={item.itemId} packages={pending.envelope.payload.packages} />
           <p>{item.description || "Brief belum tersedia. Periksa sebelum produksi."}</p>
-          <label>Pemenuhan <select value={choice?.fulfillment ?? ""} onChange={e => {
+          <label>Pemenuhan <select className={controlClass} value={choice?.fulfillment ?? ""} onChange={e => {
             const fulfillment = e.target.value as Decision["fulfillment"];
             if (fulfillment) set({ fulfillment, ...(fulfillment !== "external" && item.suggestedType ? { productType: item.suggestedType } : {}) });
           }}>
@@ -91,39 +88,40 @@ export function ProductionWorkspacePanel({ project, projects, products, commit, 
             <option value="produce_apf">Produksi dengan APF</option><option value="existing_apf">Produk APF existing</option>
             <option value="external">Eksternal</option>
           </select></label>
-          {choice?.fulfillment === "external" && <label>Catatan pemenuhan <input value={choice.externalNote ?? ""}
+          {choice?.fulfillment === "external" && <label>Catatan pemenuhan <input className={controlClass} value={choice.externalNote ?? ""}
             onChange={e => set({ ...choice, externalNote: e.target.value })} /></label>}
-          {choice && choice.fulfillment !== "external" && <label>Format <select value={choice.productType ?? ""}
+          {choice && choice.fulfillment !== "external" && <label>Format <select className={controlClass} value={choice.productType ?? ""}
             onChange={e => set({ ...choice, productType: e.target.value as Decision["productType"], productId: undefined })}>
             <option value="">Pilih format</option>{productTypes.map(type => <option key={type}>{type}</option>)}
           </select></label>}
-          {choice?.fulfillment === "existing_apf" && <label>Produk <select value={choice.productId ?? ""}
+          {choice?.fulfillment === "existing_apf" && <label>Produk <select className={controlClass} value={choice.productId ?? ""}
             onChange={e => set({ ...choice, productId: e.target.value })}>
             <option value="">Pilih produk</option>{products.filter(p => p.type === choice.productType && p.content.trim()).map(p =>
               <option key={p.id} value={p.id}>{p.title} ({p.projectId} / {p.id})</option>)}
           </select></label>}
         </fieldset>;
       })}
-      <button type="button" disabled={busy} onClick={() => setPending(null)}>Batal</button>
-      {" "}<button type="button" disabled={busy} onClick={() => void run(async () => {
+      <button type="button" className={buttonClass} disabled={busy} onClick={() => { setError(""); onCloseReview(); }}>Batal</button>
+      {" "}<button type="button" className={buttonClass} disabled={busy} onClick={() => void run(async () => {
         let selected = "";
         await commit(snapshot => {
-          const accepted = acceptPlan(pending, snapshot.projects, snapshot.products, choices);
+          const accepted = acceptPlan(pending, snapshot.projects, snapshot.products, review.choices);
           selected = accepted.id;
           return { ...snapshot, projects: [accepted, ...snapshot.projects.filter(row => row.id !== selected)] };
         });
-        setPending(null);
+        onCloseReview();
         onOpen(selected);
       })}>Konfirmasi Production Plan</button>
     </div>}
     {active && project && <div className="space-y-2">
       <h4>Workspace · {active.envelope.payload.sourceProject.name}</h4>
-      {onFolder && <button type="button" disabled={busy} onClick={onFolder}>Buka Folder Proyek</button>}
+      {onFolder && <button type="button" className={buttonClass} disabled={busy} onClick={onFolder}>Buka Folder Proyek</button>}
       {active.envelope.payload.items.map(item => {
         const work = active.items[item.itemId];
         const product = productForItem(project.id, work, products);
         return <div key={item.itemId} className="rounded border p-2">
           <strong>{item.title}</strong> · {work.status} · {work.fulfillment}
+          <ItemPlacements itemId={item.itemId} packages={active.envelope.payload.packages} />
           {product && <span> · {product.title}</span>}
           {work.fulfillment === "produce_apf" && work.status !== "ready" &&
             (product || work.status !== "needs_review" || !work.reservedProductId) &&
