@@ -6,7 +6,8 @@ const { test } = require('node:test');
 const { APP_ID, createDatabase } = require('../electron/forgeDatabase.cjs');
 const { createLocalBackup } = require('../electron/forgeLocalBackup.cjs');
 
-const project = { id: 'p', name: 'Project', brandIntelligence: { offer: 'Test' } };
+const project = { id: 'p', name: 'Project', brandIntelligence: { offer: 'Test' },
+  ecosystemProjectId: '12345678-1234-4234-8234-123456789abc', projectOutputBinding: 'Project' };
 const product = { id: 'a', projectId: 'p', title: 'Title', type: 'ebook', content: 'Test', coverImage: 'data:image/png;base64,AAAA' };
 const data = (projects = [project], products = [product]) => ({ appId: APP_ID, schemaVersion: 1, projects, products });
 const missing = (file) => assert.rejects(fs.stat(file), { code: 'ENOENT' });

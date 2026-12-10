@@ -9,6 +9,7 @@ const { execSync } = require('child_process');
 const { createDatabase } = require('./forgeDatabase.cjs');
 const { discoverLegacy } = require('./forgeLegacyStorage.cjs');
 const { createLocalBackup } = require('./forgeLocalBackup.cjs');
+const { createProjectOutput, registerProjectOutput } = require('./projectOutput.cjs');
 let staticServer = null;
 let mainWindow;
 let mainOrigin;
@@ -26,6 +27,12 @@ function authorizeStorage(event) {
 ipcMain.handle('forge:database-load', (event) => {
   authorizeStorage(event);
   return database.load(() => discoverLegacy(BrowserWindow, event.sender.session, mainOrigin));
+});
+registerProjectOutput({
+  ipcMain, channel: 'forge-project-output', authorize: authorizeStorage,
+  readProject: async id => (await database.load(async () => []))?.projects.find(project => project.id === id),
+  resolve: createProjectOutput({ documents: () => app.getPath('documents') }),
+  openPath: location => shell.openPath(location),
 });
 ipcMain.handle('forge:database-save', (event, data) => {
   authorizeStorage(event);

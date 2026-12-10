@@ -40,6 +40,8 @@ export interface Project {
   id: string; // e.g. 'aladzan-corpora', 'nasru', 'rumafix', or random UUID
   name: string;
   sourceCreativeProjectId?: string;
+  ecosystemProjectId?: string;
+  projectOutputBinding?: string;
   offerHandoff?: { id?: string; checksum?: string; fingerprint: string; productType: ProductType };
   brandIntelligence: BrandIntelligence;
   createdAt: number;

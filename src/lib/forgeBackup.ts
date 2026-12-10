@@ -10,6 +10,9 @@ export type ForgeBackup = ReturnType<typeof makeBackup>;
 type DesktopDatabase = {
   loadDatabase: () => Promise<ForgeBackup | null>;
   saveDatabase: (data: ForgeBackup) => Promise<ForgeBackup>;
+  resolveProjectOutput: (projectId: string, category?: 'Produk' | 'Media Iklan' | 'Media Konten') =>
+    Promise<{ location: string; binding: string }>;
+  openProjectOutput: (projectId: string) => Promise<{ location: string; binding: string }>;
   backupFolder: {
     (action: 'inspect'): Promise<{ location: string; state: 'first' | 'missing' | 'ready' }>;
     (action: 'open' | 'recreate'): Promise<unknown>;

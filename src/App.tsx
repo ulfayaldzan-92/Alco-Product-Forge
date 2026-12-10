@@ -153,6 +153,7 @@ export default function App() {
   const [retryStorage, setRetryStorage] = useState(0);
   const savedDesktopState = React.useRef('');
   const pendingDesktopWrites = React.useRef(0);
+  const projectOutputBusy = React.useRef(false);
   const [lastVerifiedDesktopState, setLastVerifiedDesktopState] = useState('');
   const [restoringDesktop, setRestoringDesktop] = useState(false);
   const desktopState = React.useMemo(() => desktopDatabase ? JSON.stringify(makeBackup(projects, products)) : '',
@@ -501,6 +502,7 @@ export default function App() {
     const newProj: Project = {
       id: formattedId,
       name: name,
+      ecosystemProjectId: crypto.randomUUID(),
       brandIntelligence: defaultBi,
       createdAt: Date.now(),
       updatedAt: Date.now()
@@ -575,6 +577,44 @@ export default function App() {
   };
 
   const activeProject = projects.find(p => p.id === selectedProjectId);
+
+  const handleOpenProjectOutput = async (project: Project) => {
+    const output = desktopDatabase;
+    if (!output?.resolveProjectOutput || projectOutputBusy.current) return;
+    if (restoringDesktop || pendingDesktopWrites.current || savedDesktopState.current !== JSON.stringify(makeBackup(projects, products))) {
+      showNotification('Tunggu hingga penyimpanan proyek terverifikasi.', 'info');
+      return;
+    }
+    projectOutputBusy.current = true;
+    setRestoringDesktop(true);
+    try {
+      let working = makeBackup(projects, products);
+      const saveMetadata = async (patch: Pick<Project, 'ecosystemProjectId' | 'projectOutputBinding'>) => {
+        const next = makeBackup(working.projects.map(p => p.id === project.id ? { ...p, ...patch } : p), working.products);
+        const saved = await output.saveDatabase(next);
+        const expected = next.projects.find(p => p.id === project.id);
+        if (JSON.stringify(saved.projects.find(p => p.id === project.id)) !== JSON.stringify(expected)) {
+          throw new Error('Metadata folder proyek belum terverifikasi.');
+        }
+        working = saved;
+        savedDesktopState.current = JSON.stringify(saved);
+        setLastVerifiedDesktopState(savedDesktopState.current);
+        setProjects(rows => rows.map(p => p.id === project.id ? { ...p, ...patch } : p));
+      };
+      if (project.ecosystemProjectId === undefined && project.projectOutputBinding === undefined) {
+        if (project.sourceCreativeProjectId) throw new Error('HOLD: Proyek ACS legacy menunggu identitas ekosistem yang terverifikasi.');
+        await saveMetadata({ ecosystemProjectId: crypto.randomUUID() });
+      }
+      const result = await output.resolveProjectOutput(project.id);
+      if (result.binding !== project.projectOutputBinding) await saveMetadata({ projectOutputBinding: result.binding });
+      showNotification((await output.openProjectOutput(project.id)).location, 'success');
+    } catch (error) {
+      showNotification(error instanceof Error ? error.message : 'Folder proyek gagal dibuka.', 'error');
+    } finally {
+      projectOutputBusy.current = false;
+      setRestoringDesktop(false);
+    }
+  };
 
   if (!isHydrated) return <main className="p-6" role="status">
     {storageError || 'Memuat database Product Forge…'}
@@ -698,6 +738,9 @@ export default function App() {
           {offerPreview && offerMatch && <OfferHandoffReview preview={offerPreview} projects={offerMatch.candidates}
             uuidConflict={offerMatch.uuidConflict} identical={offerMatch.identical}
             onOpen={openOfferProject} onAccept={acceptOffer} onCancel={() => setOfferPreview(null)} />}
+          {desktopDatabase?.resolveProjectOutput && activeProject && <button type="button"
+            className="rounded-xl border px-3 py-2 text-xs font-semibold"
+            onClick={() => void handleOpenProjectOutput(activeProject)}>Buka Folder Proyek</button>}
           {desktopDatabase && <LocalBackupPanel projectId={selectedProjectId} onRestore={restoreLocalBackup}
             isSaved={!storageError && desktopState === lastVerifiedDesktopState} />}
 
