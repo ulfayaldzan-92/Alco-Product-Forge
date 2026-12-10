@@ -810,7 +810,7 @@ export default function App() {
               setProductionSelection(selection);
               setAppState(state => ({ ...state, activeTab: "product-generator" }));
             }} />
-          {desktopDatabase?.resolveProjectOutput && activeProject && <button type="button"
+          {desktopDatabase?.resolveProjectOutput && activeProject && !activeProject.productionWorkspace && <button type="button"
             className="rounded-xl border px-3 py-2 text-xs font-semibold"
             onClick={() => void handleOpenProjectOutput(activeProject)}>Buka Folder Proyek</button>}
           {desktopDatabase && <LocalBackupPanel projectId={selectedProjectId} onRestore={restoreLocalBackup}
