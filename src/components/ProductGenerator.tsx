@@ -39,7 +39,23 @@ import { Project, ProductType, Product, AppState } from '../types';
 import { generateContent, generateAudioOverview, generateImage } from '../lib/gemini';
 import { createCompletionHandoff, offerProductTypes } from '../lib/offerHandoff';
 import type { Fulfillment, ItemStatus, Role } from '../lib/productionWire';
-import { PRODUCT_TYPE_LABELS, ROLE_LABELS, STATUS_LABELS } from '../lib/productionUi';
+import { PRODUCT_TYPE_LABELS, ROLE_LABELS, ROLE_ORDER, STATUS_LABELS } from '../lib/productionUi';
+import {
+  DEFAULT_PRODUCT_PROFILE_CONFIG,
+  PRODUCT_PROFILES,
+  buildProductPrompts,
+  type AnswerSpaceSize,
+  type CourseEvaluationType,
+  type DepthLevel,
+  type ExerciseType,
+  type LeadMagnetFocus,
+  type LeadMagnetLength,
+  type ProductProfileConfig,
+  type PromptScenario,
+  type SopRoleScope,
+  type TemplateFormatStyle,
+  type TemplatePeriod,
+} from '../lib/productProfiles';
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
 
@@ -124,19 +140,15 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
   );
   const [titleIdea, setTitleIdea] = useState(productionItem?.title ?? '');
   const withProductionBrief = (prompt: string) => productionItem?.description
-    ? `${prompt}\n\nBrief item produksi:\n${productionItem.description}`
+    ? `${prompt}\n\nBrief item produksi (fokuskan isi hanya pada item ini tanpa mencampurkan produk atau bonus lain):\n${productionItem.description}`
     : prompt;
-  const [chapters, setChapters] = useState(6);
-  const [modules, setModules] = useState(5);
-  const [toneIntensity, setToneIntensity] = useState(50);
-  const [language, setLanguage] = useState<'id' | 'en'>('id');
-  const [pageCount, setPageCount] = useState(10);
+  const [config, setConfig] = useState<ProductProfileConfig>(DEFAULT_PRODUCT_PROFILE_CONFIG);
   const [pdfWatermark, setPdfWatermark] = useState('ALCO Product Forge Document');
-  const [visualAssetOption, setVisualAssetOption] = useState<'none' | 'cover' | 'full'>('cover');
-  const [depthLevel, setDepthLevel] = useState<'Fundamental' | 'Comprehensive' | 'Masterclass'>('Comprehensive');
-  const [targetKeywords, setTargetKeywords] = useState('');
-  const [excludedPhrases, setExcludedPhrases] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
+
+  const updateConfig = <K extends keyof ProductProfileConfig>(key: K, value: ProductProfileConfig[K]) => {
+    setConfig(prev => ({ ...prev, [key]: value }));
+  };
 
   // Active Outputs for current session
   const [generatedProduct, setGeneratedProduct] = useState<Product | null>(productionItem?.saved ?? null);
@@ -144,6 +156,16 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
   const [actionBusy, setActionBusy] = useState(false);
 
   const contentRef = useRef<HTMLDivElement>(null);
+
+  const isGeneratingAny =
+    appState.isGeneratingProduct ||
+    appState.isBuildingEbookIterative ||
+    appState.isGeneratingImages ||
+    appState.isGeneratingMarketingKit ||
+    appState.isGeneratingAudio ||
+    appState.isDownloadingPDF ||
+    isProductionBusy ||
+    actionBusy;
 
   React.useEffect(() => {
     if (productionItem) {
@@ -170,16 +192,6 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
     productionItem?.productId,
     productionItem?.saved,
   ]);
-
-  const isGeneratingAny =
-    appState.isGeneratingProduct ||
-    appState.isBuildingEbookIterative ||
-    appState.isGeneratingImages ||
-    appState.isGeneratingMarketingKit ||
-    appState.isGeneratingAudio ||
-    appState.isDownloadingPDF ||
-    isProductionBusy ||
-    actionBusy;
 
   const isFormatLocked = Boolean(
     productionItem &&
@@ -236,49 +248,25 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
       }
       await checkAndApplySmartDelay("Mempersiapkan mesin pembuat produk digital...");
 
-    // Formulate Persona Tone dynamic scale
-    const intensityLabel = toneIntensity < 30 ? 'Sangat kasual, mengalir, penuh metafora hangat' 
-      : toneIntensity > 70 ? 'Sangat formal, akademis, menggunakan standar textbook korporasi' 
-      : 'Profesional, berwibawa, mudah dipahami (Keseimbangan sempurna)';
+      const primaryRole = productionItem
+        ? ROLE_ORDER.find(role => productionItem.placements.some(entry => entry.role === role))
+        : undefined;
 
-    const systemInstruction = `Anda adalah Product Creation Director di Aladzan Corpora Ecosystem. 
-    Peran Anda saat ini adalah spesialis pembuat produk digital premium menggunakan data Brand Intelligence dari:
-    Brand Name: ${bi.brand_name}
-    Niche: ${bi.niche}
-    Target Audience: ${bi.target_audience}
-    Tone of Voice: ${bi.tone_of_voice || 'Direct, professional, authoritative'}
-    Positioning: ${bi.positioning}
-    USP: ${bi.usp.join(', ')}
-    Core Offer: ${bi.offer}
-    Janji Produk: ${bi.offer_blueprint?.product_promise || 'Pastikan isi produk memberi manfaat yang jelas dan dapat diterapkan.'}
-    Mekanisme Solusi: ${bi.offer_blueprint?.mechanism_or_solution || 'Jelaskan langkah praktis yang bisa diikuti pembeli.'}
-    Bonus yang telah disetujui: ${(bi.offer_blueprint?.bonuses || []).join(', ') || 'Tidak ada bonus khusus.'}
-    Upsell yang telah direncanakan: ${bi.offer_blueprint?.upsell || 'Belum ada.'}
-    Batasan Offer: ${(bi.offer_blueprint?.constraints || []).join(' ')}
+      const { systemInstruction, userPrompt } = buildProductPrompts({
+        productType,
+        brandIntelligence: bi,
+        titleIdea,
+        config,
+        productionContext: productionItem
+          ? {
+              title: productionItem.title,
+              description: productionItem.description,
+              primaryRole,
+            }
+          : undefined,
+      });
 
-    Tugas Anda: Menghasilkan materi isi produk digital jenis "${productType}" yang SANGAT DETAIL, KOMPREHENSIF, & SIAP PAKAI/JUAL (bukan sekedar kerangka kosong).
-    Lengkapi pembahasannya dengan sub-bab menyeluruh, penjelasan padat isi, dan latihan konkret.
-    Gaya penulisan: ${intensityLabel}.
-    Kedalaman Materi: ${depthLevel}.
-    Bahasa: ${language === 'id' ? 'Bahasa Indonesia yang elegan, kaya, informatif, dan praktis' : 'Fluent, authoritative, and engaging English'}.
-    Kata kunci target yang harus didistribusikan secara alami: ${targetKeywords || 'Tidak ada target khusus'}.
-    JANGAN gunakan kata atau frasa terlarang berikut: ${excludedPhrases || 'Tidak ada frasa terlarang'}.`;
-
-    const userPrompt = `Buatkan produk digital premium lengkap dari jenis "${productType.toUpperCase()}".
-    Ide Spesifik / Judul Dasar: ${titleIdea ? `"${titleIdea}"` : 'Tentukan judul terbaik dan paling berkelas yang relevan dengan Brand Intelligence!'}
-    
-    INFORMASI STRUKTUR:
-    - Jumlah Bab/Modul: ${productType === 'ebook' ? chapters : productType === 'mini-course' ? modules : 6} bab detail.
-    - Setiap bab wajib diisi materi utuh dan mendalam, berbobot tinggi.
-    - Sertakan bagian Kata Pengantar yang mengikat audiens berdasarkan masalah utama mereka (Pain Points: ${bi.pain_points.join(', ')}), dan tujuan sukses mereka (Goals: ${bi.goals.join(', ')}).
-    - Berikan instruksi pengerjaan praktis di setiap bab agar produk bernilai tinggi.
-    - Di bagian penutupan, hadirkan Call To Action (CTA) yang menggiring mereka menuju Core Offer: ${bi.offer}.
-    - Pastikan isi utama benar-benar memenuhi Janji Produk. Jangan membuat klaim hasil atau bonus baru yang tidak ada dalam Offer Blueprint.
-    - Jika bonus telah disetujui, sertakan bagian ringkas "Aset Bonus yang Menyertai Produk" yang menjelaskan fungsi setiap bonus tanpa mengubah janji atau harga.
-
-    Tulis dalam format Markdown yang indah dan bersahabat untuk dibaca langsung oleh pembeli produk.`;
-
-      const result = await generateContent(withProductionBrief(userPrompt), systemInstruction);
+      const result = await generateContent(userPrompt, systemInstruction);
       updateApiTimestamp();
 
       if (result) {
@@ -327,7 +315,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
       ...prev,
       isBuildingEbookIterative: true,
       currentBuildingChapterCount: 0,
-      totalChaptersToBuild: chapters,
+      totalChaptersToBuild: config.chapters,
       buildingProgressMessage: 'Menganalisis Blueprint & Merancang Judul Bab...'
     }));
     setGeneratedProduct(null);
@@ -339,9 +327,10 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
         targetProductId = prepared.productId;
       }
       // Step 1: Request list of chapters (JSON format)
-      const listInstruction = "Anda adalah desainer kurikulum buku. Berikan output berupa JSON array of strings yang berisi usulan judul-judul bab buku (tanpa nomor bab) berasarkan Brand Intelligence dan konsep.";
+      const listInstruction = "Anda adalah desainer kurikulum buku. Berikan output berupa JSON array of strings yang berisi usulan judul-judul bab buku yang unik (tanpa nomor bab) berdasarkan Brand Intelligence dan topik item.";
       const listPrompt = `Buatkan kurikulum berisi judul-judul bab untuk buku bertema: ${titleIdea || 'Buku Edukasi Premium'} berbasis niche ${bi.niche}. 
-      Jumlah bab yang diinginkan: ${chapters}.
+      Jumlah bab yang diinginkan: ${config.chapters}.
+      Pastikan setiap judul bab fokus pada topik buku ini saja (tanpa mencampurkan isi bonus atau produk lain).
       Berikan output JSON murni tanpa markdown blocks lain.`;
 
       const response = await generateContent(withProductionBrief(listPrompt), listInstruction);
@@ -350,17 +339,30 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
       let chapterTitles: string[] = [];
       try {
         const cleaned = response.replace(/```json|```/g, '').trim();
-        chapterTitles = JSON.parse(cleaned);
+        const parsed = JSON.parse(cleaned);
+        if (Array.isArray(parsed)) {
+          chapterTitles = parsed.map(t => String(t).trim()).filter(Boolean);
+        }
       } catch (e) {
         chapterTitles = response.split('\n').map(t => t.replace(/^\d+\.\s*|- \s*/, '').trim()).filter(t => t.length > 5);
       }
 
-      if (chapterTitles.length === 0) {
-        chapterTitles = Array.from({ length: chapters }, (_, j) => `Bab ${j + 1}`);
+      // Prevent duplicate or empty chapter titles
+      const uniqueTitles: string[] = [];
+      const seenTitles = new Set<string>();
+      for (const title of chapterTitles) {
+        const normalized = title.toLowerCase();
+        if (title && !seenTitles.has(normalized)) {
+          seenTitles.add(normalized);
+          uniqueTitles.push(title);
+        }
+      }
+      while (uniqueTitles.length < config.chapters) {
+        uniqueTitles.push(`Pembahasan Lanjutan ${uniqueTitles.length + 1}`);
       }
 
       // Safeguard chapter count limits
-      const finalChapters = chapterTitles.slice(0, chapters);
+      const finalChapters = uniqueTitles.slice(0, config.chapters);
       setAppState(prev => ({ ...prev, totalChaptersToBuild: finalChapters.length }));
 
       let completeEbookMarkdown = `# ${titleIdea || `${bi.brand_name} Masterclass`}\n\n`;
@@ -388,11 +390,13 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
           buildingProgressMessage: `Menulis detail pembahasan mendalam untuk: Bab ${i + 1}: ${titleOfChapter}...`
         }));
 
-        const writerInstruction = `Anda adalah Penulis Best-Seller Dunia yang sangat detail dan bernaung di bawah ${bi.brand_name}. 
+        const writerInstruction = `Anda adalah Penulis Best-Seller yang sistematis dan bernaung di bawah ${bi.brand_name}. 
         Gaya penulisan: ${bi.tone_of_voice}.
-        Bahasa: ${language === 'id' ? 'Bahasa Indonesia yang kaya, menarik, dan informatif' : 'Engaging, clean English'}.`;
+        Kedalaman Materi: ${config.depthLevel}.
+        Bahasa: ${config.language === 'id' ? 'Bahasa Indonesia yang kaya, menarik, dan informatif' : 'Engaging, clean English'}.
+        Jangan mengarang referensi fiktif, studi kasus palsu, klaim kesehatan/finansial yang belum diverifikasi, atau CTA promosi produk lain.`;
 
-        const writerPrompt = `Tulis Bab ${i + 1} dengan judul "${titleOfChapter}" secara SANGAT MENDALAM (minimal 1500-2000 kata).
+        const writerPrompt = `Tulis Bab ${i + 1} dengan judul "${titleOfChapter}" secara mendalam, terstruktur, dan praktis.
         Konteks buku:
         - Tema Utama: ${titleIdea || 'Buku Edukasi Masterclass'}
         - Niche: ${bi.niche}
@@ -400,21 +404,21 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
         - Masalah Pembaca (Pain Points): ${bi.pain_points.join(', ')}
         - Hasil Sukses (Goals): ${bi.goals.join(', ')}
 
-        Gunakan taktik penjelasan teoritis, analogi pemicu imajinasi, studi kasus kehidupan nyata, dan akhiri dengan lembar latihan kerja praktis khusus untuk Bab ${i + 1} ini. JANGAN membuat kesimpulan pendek, tuliskan Bab ini selengkap mungkin.`;
+        Gunakan subheading (###), penjelasan praktis, ilustrasi penerapan yang realistis (tandai sebagai ilustrasi), dan akhiri dengan langkah aksi khusus untuk Bab ${i + 1} ini.`;
 
-        const chapterContent = await generateContent(withProductionBrief(writerPrompt), writerInstruction);
+        const chapterContent = (await generateContent(withProductionBrief(writerPrompt), writerInstruction)).trim();
         updateApiTimestamp();
+        if (!chapterContent) {
+          throw new Error(`Bab ${i + 1} menghasilkan konten kosong.`);
+        }
 
         completeEbookMarkdown += `## Bab ${i + 1}: ${titleOfChapter}\n\n`;
         completeEbookMarkdown += `${chapterContent}\n\n---\n\n`;
       }
 
-      // Auto-append CTA and Offer
-      completeEbookMarkdown += `## Penutup & Langkah Anda Selanjutnya\n\n`;
-      completeEbookMarkdown += `Selamat atas ketekunan Anda menyelesaikan buku ini. Ingat, ilmu tanpa eksekusi adalah ilusi.\n\n`;
-      completeEbookMarkdown += `Sebagai kelanjutan perjalanan transformasi Anda, kami menghadirkan penawaran eksklusif:\n\n`;
-      completeEbookMarkdown += `### 🎁 ${bi.offer}\n\n`;
-      completeEbookMarkdown += `Hubungi kami sekarang untuk mengambil kuota terbatas Anda dan tingkatkan level bisnis Anda bersama ${bi.brand_name}!\n`;
+      // Clean closing section without fake scarcity or irrelevant sales pitch
+      completeEbookMarkdown += `## Penutup & Langkah Penerapan\n\n`;
+      completeEbookMarkdown += `Selamat telah menyelesaikan seluruh pembahasan dalam buku ini. Terapkan setiap langkah praktis secara bertahap sesuai konteks kebutuhan Anda bersama **${bi.brand_name}**.\n`;
 
       const titleOfProduct = productionItem?.title ?? getProductTitle(completeEbookMarkdown, `${bi.brand_name} Masterclass`);
 
@@ -974,46 +978,312 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
               />
             </div>
 
+            {productType && (
+              <p className="text-[11px] text-[var(--text3)] leading-relaxed">
+                {PRODUCT_PROFILES[productType].roleSummary}
+              </p>
+            )}
+
             {productType === 'ebook' && (
               <div className="space-y-1">
                 <div className="flex justify-between items-center">
                   <label className="text-[10px] font-bold uppercase tracking-widest text-[var(--accent)]">JUMLAH BAB</label>
-                  <span className="text-xs font-bold text-[var(--text)]">{chapters} Bab</span>
+                  <span className="text-xs font-bold text-[var(--text)]">{config.chapters} Bab</span>
                 </div>
                 <input
                   type="range"
                   min="4"
                   max="12"
-                  value={chapters}
-                  onChange={(e) => setChapters(Number(e.target.value))}
+                  value={config.chapters}
+                  onChange={(e) => updateConfig('chapters', Number(e.target.value))}
                   className="w-full accent-[var(--accent)]"
                 />
               </div>
+            )}
+
+            {productType === 'workbook' && (
+              <>
+                <div className="space-y-1">
+                  <div className="flex justify-between items-center">
+                    <label className="text-[10px] font-bold uppercase tracking-widest text-[var(--accent)]">JUMLAH LATIHAN</label>
+                    <span className="text-xs font-bold text-[var(--text)]">{config.workbookExercises} Latihan</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="3"
+                    max="10"
+                    value={config.workbookExercises}
+                    onChange={(e) => updateConfig('workbookExercises', Number(e.target.value))}
+                    className="w-full accent-[var(--accent)]"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-bold uppercase tracking-widest text-[var(--accent)]">JENIS LATIHAN</label>
+                    <select
+                      value={config.exerciseType}
+                      onChange={(e) => updateConfig('exerciseType', e.target.value as ExerciseType)}
+                      className="w-full bg-[var(--surface2)] text-[var(--text)] text-xs border border-[var(--border)] rounded-xl py-2 px-3 focus:outline-none focus:ring-1 focus:ring-[var(--accent)] cursor-pointer"
+                    >
+                      <option value="campuran">Campuran</option>
+                      <option value="refleksi-terpandu">Refleksi Terpandu</option>
+                      <option value="studi-kasus">Studi Kasus</option>
+                      <option value="rencana-aksi">Rencana Aksi</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-bold uppercase tracking-widest text-[var(--accent)]">RUANG JAWABAN</label>
+                    <select
+                      value={config.answerSpaceSize}
+                      onChange={(e) => updateConfig('answerSpaceSize', e.target.value as AnswerSpaceSize)}
+                      className="w-full bg-[var(--surface2)] text-[var(--text)] text-xs border border-[var(--border)] rounded-xl py-2 px-3 focus:outline-none focus:ring-1 focus:ring-[var(--accent)] cursor-pointer"
+                    >
+                      <option value="ringkas">Ringkas</option>
+                      <option value="sedang">Sedang</option>
+                      <option value="luas">Luas</option>
+                    </select>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {productType === 'checklist' && (
+              <>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <div className="flex justify-between items-center">
+                      <label className="text-[10px] font-bold uppercase tracking-widest text-[var(--accent)]">KATEGORI</label>
+                      <span className="text-xs font-bold text-[var(--text)]">{config.checklistCategories}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="2"
+                      max="8"
+                      value={config.checklistCategories}
+                      onChange={(e) => updateConfig('checklistCategories', Number(e.target.value))}
+                      className="w-full accent-[var(--accent)]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex justify-between items-center">
+                      <label className="text-[10px] font-bold uppercase tracking-widest text-[var(--accent)]">BUTIR / KATEGORI</label>
+                      <span className="text-xs font-bold text-[var(--text)]">{config.itemsPerCategory}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="3"
+                      max="12"
+                      value={config.itemsPerCategory}
+                      onChange={(e) => updateConfig('itemsPerCategory', Number(e.target.value))}
+                      className="w-full accent-[var(--accent)]"
+                    />
+                  </div>
+                </div>
+                <label className="flex items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface2)] px-3 py-2 text-xs text-[var(--text2)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={config.includeFollowUp}
+                    onChange={(e) => updateConfig('includeFollowUp', e.target.checked)}
+                    className="h-4 w-4 accent-[var(--accent)] rounded cursor-pointer"
+                  />
+                  <span>Sertakan tabel tindak lanjut &amp; penanggung jawab</span>
+                </label>
+              </>
+            )}
+
+            {productType === 'sop' && (
+              <div className="space-y-3">
+                <div className="space-y-1">
+                  <div className="flex justify-between items-center">
+                    <label className="text-[10px] font-bold uppercase tracking-widest text-[var(--accent)]">TAHAPAN PROSEDUR</label>
+                    <span className="text-xs font-bold text-[var(--text)]">{config.sopSteps} Tahap</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="3"
+                    max="10"
+                    value={config.sopSteps}
+                    onChange={(e) => updateConfig('sopSteps', Number(e.target.value))}
+                    className="w-full accent-[var(--accent)]"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold uppercase tracking-widest text-[var(--accent)]">CAKUPAN PERAN</label>
+                  <select
+                    value={config.sopRoleScope}
+                    onChange={(e) => updateConfig('sopRoleScope', e.target.value as SopRoleScope)}
+                    className="w-full bg-[var(--surface2)] text-[var(--text)] text-xs border border-[var(--border)] rounded-xl py-2 px-3 focus:outline-none focus:ring-1 focus:ring-[var(--accent)] cursor-pointer"
+                  >
+                    <option value="individu">Pelaksana Tunggal</option>
+                    <option value="tim-operasional">Tim Operasional</option>
+                    <option value="lintas-divisi">Lintas Divisi</option>
+                  </select>
+                </div>
+              </div>
+            )}
+
+            {productType === 'prompt-pack' && (
+              <>
+                <div className="space-y-1">
+                  <div className="flex justify-between items-center">
+                    <label className="text-[10px] font-bold uppercase tracking-widest text-[var(--accent)]">JUMLAH PROMPT</label>
+                    <span className="text-xs font-bold text-[var(--text)]">{config.promptCount} Prompt</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="3"
+                    max="15"
+                    value={config.promptCount}
+                    onChange={(e) => updateConfig('promptCount', Number(e.target.value))}
+                    className="w-full accent-[var(--accent)]"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold uppercase tracking-widest text-[var(--accent)]">FOKUS SKENARIO</label>
+                  <select
+                    value={config.promptScenario}
+                    onChange={(e) => updateConfig('promptScenario', e.target.value as PromptScenario)}
+                    className="w-full bg-[var(--surface2)] text-[var(--text)] text-xs border border-[var(--border)] rounded-xl py-2 px-3 focus:outline-none focus:ring-1 focus:ring-[var(--accent)] cursor-pointer"
+                  >
+                    <option value="umum">Umum Sesuai Topik</option>
+                    <option value="konten-pemasaran">Konten &amp; Komunikasi</option>
+                    <option value="operasional-bisnis">Operasional &amp; Keputusan</option>
+                    <option value="riset-analisis">Riset &amp; Analisis</option>
+                  </select>
+                </div>
+                <label className="flex items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface2)] px-3 py-2 text-xs text-[var(--text2)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={config.includePromptExamples}
+                    onChange={(e) => updateConfig('includePromptExamples', e.target.checked)}
+                    className="h-4 w-4 accent-[var(--accent)] rounded cursor-pointer"
+                  />
+                  <span>Sertakan contoh input &amp; output ilustratif</span>
+                </label>
+              </>
+            )}
+
+            {productType === 'template-pack' && (
+              <>
+                <div className="space-y-1">
+                  <div className="flex justify-between items-center">
+                    <label className="text-[10px] font-bold uppercase tracking-widest text-[var(--accent)]">JUMLAH TEMPLATE</label>
+                    <span className="text-xs font-bold text-[var(--text)]">{config.templateCount} Template</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="1"
+                    max="6"
+                    value={config.templateCount}
+                    onChange={(e) => updateConfig('templateCount', Number(e.target.value))}
+                    className="w-full accent-[var(--accent)]"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-bold uppercase tracking-widest text-[var(--accent)]">PERIODE</label>
+                    <select
+                      value={config.templatePeriod}
+                      onChange={(e) => updateConfig('templatePeriod', e.target.value as TemplatePeriod)}
+                      className="w-full bg-[var(--surface2)] text-[var(--text)] text-xs border border-[var(--border)] rounded-xl py-2 px-3 focus:outline-none focus:ring-1 focus:ring-[var(--accent)] cursor-pointer"
+                    >
+                      <option value="harian">Harian</option>
+                      <option value="mingguan">Mingguan</option>
+                      <option value="bulanan">Bulanan</option>
+                      <option value="per-proyek">Per Proyek</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-bold uppercase tracking-widest text-[var(--accent)]">BENTUK TEMPLATE</label>
+                    <select
+                      value={config.templateFormatStyle}
+                      onChange={(e) => updateConfig('templateFormatStyle', e.target.value as TemplateFormatStyle)}
+                      className="w-full bg-[var(--surface2)] text-[var(--text)] text-xs border border-[var(--border)] rounded-xl py-2 px-3 focus:outline-none focus:ring-1 focus:ring-[var(--accent)] cursor-pointer"
+                    >
+                      <option value="tabel-dan-formulir">Tabel &amp; Formulir</option>
+                      <option value="tabel-pelacakan">Tabel Pelacakan</option>
+                      <option value="formulir-terstruktur">Formulir Terstruktur</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold uppercase tracking-widest text-[var(--accent)]">FOKUS FIELD / UNIT (OPSIONAL)</label>
+                  <input
+                    type="text"
+                    placeholder="misal: waktu mulai/akhir, durasi, catatan"
+                    value={config.templateFieldFocus}
+                    onChange={(e) => updateConfig('templateFieldFocus', e.target.value)}
+                    className="w-full bg-[var(--surface2)] text-[var(--text)] text-xs border border-[var(--border)] rounded-xl px-3 py-2 focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                  />
+                </div>
+              </>
             )}
 
             {productType === 'mini-course' && (
-              <div className="space-y-1">
-                <div className="flex justify-between items-center">
-                  <label className="text-[10px] font-bold uppercase tracking-widest text-[var(--accent)]">MODUL KURIKULUM</label>
-                  <span className="text-xs font-bold text-[var(--text)]">{modules} Modul</span>
+              <>
+                <div className="space-y-1">
+                  <div className="flex justify-between items-center">
+                    <label className="text-[10px] font-bold uppercase tracking-widest text-[var(--accent)]">MODUL KURIKULUM</label>
+                    <span className="text-xs font-bold text-[var(--text)]">{config.modules} Modul</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="3"
+                    max="10"
+                    value={config.modules}
+                    onChange={(e) => updateConfig('modules', Number(e.target.value))}
+                    className="w-full accent-[var(--accent)]"
+                  />
                 </div>
-                <input
-                  type="range"
-                  min="3"
-                  max="10"
-                  value={modules}
-                  onChange={(e) => setModules(Number(e.target.value))}
-                  className="w-full accent-[var(--accent)]"
-                />
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold uppercase tracking-widest text-[var(--accent)]">BENTUK EVALUASI</label>
+                  <select
+                    value={config.courseEvaluationType}
+                    onChange={(e) => updateConfig('courseEvaluationType', e.target.value as CourseEvaluationType)}
+                    className="w-full bg-[var(--surface2)] text-[var(--text)] text-xs border border-[var(--border)] rounded-xl py-2 px-3 focus:outline-none focus:ring-1 focus:ring-[var(--accent)] cursor-pointer"
+                  >
+                    <option value="gabungan">Kuis &amp; Tugas Praktik</option>
+                    <option value="kuis-mandiri">Kuis Mandiri</option>
+                    <option value="tugas-praktik">Tugas Praktik</option>
+                  </select>
+                </div>
+              </>
+            )}
+
+            {productType === 'lead-magnet' && (
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold uppercase tracking-widest text-[var(--accent)]">FOKUS MANFAAT</label>
+                  <select
+                    value={config.leadMagnetFocus}
+                    onChange={(e) => updateConfig('leadMagnetFocus', e.target.value as LeadMagnetFocus)}
+                    className="w-full bg-[var(--surface2)] text-[var(--text)] text-xs border border-[var(--border)] rounded-xl py-2 px-3 focus:outline-none focus:ring-1 focus:ring-[var(--accent)] cursor-pointer"
+                  >
+                    <option value="panduan-cepat">Panduan Cepat</option>
+                    <option value="kerangka-praktis">Kerangka Praktis</option>
+                    <option value="studi-langkah">Contoh &amp; Langkah</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold uppercase tracking-widest text-[var(--accent)]">PANJANG KONTEN</label>
+                  <select
+                    value={config.leadMagnetLength}
+                    onChange={(e) => updateConfig('leadMagnetLength', e.target.value as LeadMagnetLength)}
+                    className="w-full bg-[var(--surface2)] text-[var(--text)] text-xs border border-[var(--border)] rounded-xl py-2 px-3 focus:outline-none focus:ring-1 focus:ring-[var(--accent)] cursor-pointer"
+                  >
+                    <option value="standar-taktis">Standar Taktis</option>
+                    <option value="ultra-ringkas">Ultra-Ringkas</option>
+                  </select>
+                </div>
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className={`grid gap-3 ${productType && PRODUCT_PROFILES[productType].controls.includes('depthLevel') ? 'grid-cols-2' : 'grid-cols-1'}`}>
               <div className="space-y-1">
                 <label className="text-[10px] font-bold uppercase tracking-widest text-[var(--accent)]">BAHASA OUT</label>
                 <select
-                  value={language}
-                  onChange={(e) => setLanguage(e.target.value as 'id' | 'en')}
+                  value={config.language}
+                  onChange={(e) => updateConfig('language', e.target.value as 'id' | 'en')}
                   className="w-full bg-[var(--surface2)] text-[var(--text)] text-xs border border-[var(--border)] rounded-xl py-2 px-3 focus:outline-none focus:ring-1 focus:ring-[var(--accent)] cursor-pointer"
                 >
                   <option value="id">🇮🇩 Indonesia</option>
@@ -1021,25 +1291,27 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                 </select>
               </div>
 
-              <div className="space-y-1">
-                <label className="text-[10px] font-bold uppercase tracking-widest text-[var(--accent)]">KEDALAMAN MATERI</label>
-                <select
-                  value={depthLevel}
-                  onChange={(e) => setDepthLevel(e.target.value as any)}
-                  className="w-full bg-[var(--surface2)] text-[var(--text)] text-xs border border-[var(--border)] rounded-xl py-2 px-3 focus:outline-none focus:ring-1 focus:ring-[var(--accent)] cursor-pointer"
-                >
-                  <option value="Fundamental">Fundamental</option>
-                  <option value="Comprehensive">Comprehensive</option>
-                  <option value="Masterclass">Masterclass (Deep)</option>
-                </select>
-              </div>
+              {productType && PRODUCT_PROFILES[productType].controls.includes('depthLevel') && (
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold uppercase tracking-widest text-[var(--accent)]">KEDALAMAN MATERI</label>
+                  <select
+                    value={config.depthLevel}
+                    onChange={(e) => updateConfig('depthLevel', e.target.value as DepthLevel)}
+                    className="w-full bg-[var(--surface2)] text-[var(--text)] text-xs border border-[var(--border)] rounded-xl py-2 px-3 focus:outline-none focus:ring-1 focus:ring-[var(--accent)] cursor-pointer"
+                  >
+                    <option value="Fundamental">Fundamental</option>
+                    <option value="Comprehensive">Comprehensive</option>
+                    <option value="Masterclass">Masterclass (Deep)</option>
+                  </select>
+                </div>
+              )}
             </div>
 
             <div className="space-y-2 border-t border-[var(--border)] pt-4">
               <button
                 type="button"
                 onClick={() => setShowAdvanced(!showAdvanced)}
-                className="flex items-center gap-1 text-[11px] font-bold text-[var(--accent)] hover:underline"
+                className="flex items-center gap-1 text-[11px] font-bold text-[var(--accent)] hover:underline cursor-pointer"
               >
                 <Settings className="w-3 h-3" />
                 {showAdvanced ? "Sembunyikan Pengaturan Lanjut" : "Tampilkan Pengaturan Lanjut"}
@@ -1056,14 +1328,14 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                     <div className="space-y-1">
                       <div className="flex justify-between items-center">
                         <label className="text-[10px] font-bold tracking-wider text-[var(--text3)]">TONAL INTENSITY</label>
-                        <span className="text-[10px] font-bold text-[var(--text2)]">{toneIntensity}% (Casual-Formal)</span>
+                        <span className="text-[10px] font-bold text-[var(--text2)]">{config.toneIntensity}% (Casual-Formal)</span>
                       </div>
                       <input
                         type="range"
                         min="0"
                         max="100"
-                        value={toneIntensity}
-                        onChange={(e) => setToneIntensity(Number(e.target.value))}
+                        value={config.toneIntensity}
+                        onChange={(e) => updateConfig('toneIntensity', Number(e.target.value))}
                         className="w-full accent-[var(--accent)]"
                       />
                     </div>
@@ -1073,8 +1345,8 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                       <input
                         type="text"
                         placeholder="kunci1, kata kunci 2, dll"
-                        value={targetKeywords}
-                        onChange={(e) => setTargetKeywords(e.target.value)}
+                        value={config.targetKeywords}
+                        onChange={(e) => updateConfig('targetKeywords', e.target.value)}
                         className="w-full bg-[var(--surface2)] text-[var(--text)] text-xs border border-[var(--border)] rounded-xl px-2.5 py-2 focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                       />
                     </div>
@@ -1084,8 +1356,8 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                       <input
                         type="text"
                         placeholder="masukkan frasa dilarang"
-                        value={excludedPhrases}
-                        onChange={(e) => setExcludedPhrases(e.target.value)}
+                        value={config.excludedPhrases}
+                        onChange={(e) => updateConfig('excludedPhrases', e.target.value)}
                         className="w-full bg-[var(--surface2)] text-[var(--text)] text-xs border border-[var(--border)] rounded-xl px-2.5 py-2 focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                       />
                     </div>
