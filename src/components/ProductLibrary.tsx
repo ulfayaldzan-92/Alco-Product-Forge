@@ -27,8 +27,15 @@ import {
   Video
 } from 'lucide-react';
 import { Project, ProductType, Product } from '../types';
-import ReactMarkdown from 'react-markdown';
-import jsPDF from 'jspdf';
+import { UnifiedDocumentPreview } from './UnifiedDocumentPreview';
+import { generateProductPdf } from '../lib/documentPdf';
+import {
+  generateProductDocx,
+  generatePromptPackText,
+  generateTemplateXlsx,
+  triggerFileDownload,
+} from '../lib/documentExports';
+import { desktopDatabase } from '../lib/forgeBackup';
 
 interface ProductLibraryProps {
   activeProject: Project;
@@ -68,62 +75,86 @@ export const ProductLibrary: React.FC<ProductLibraryProps> = ({
     return isProjectMatch && isTypeMatch && isSearchMatch;
   });
 
-  const handleDownloadPDF = (product: Product) => {
+  const [exportingLibrary, setExportingLibrary] = useState(false);
+
+  const prepareDesktopOutputFolder = () => {
+    if (desktopDatabase?.resolveProjectOutput && activeProject.ecosystemProjectId) {
+      void desktopDatabase.resolveProjectOutput(activeProject.id, 'Produk').catch(() => undefined);
+    }
+  };
+
+  const handleDownloadPDF = async (product: Product) => {
+    setExportingLibrary(true);
     try {
-      const pdf = new jsPDF('p', 'mm', 'a4');
-      const pdfWidth = pdf.internal.pageSize.getWidth();
-      const pdfHeight = pdf.internal.pageSize.getHeight();
-
-      // Simple elegant PDF Layout
-      pdf.setFillColor(248, 246, 242);
-      pdf.rect(0, 0, pdfWidth, pdfHeight, 'F');
-
-      pdf.setTextColor(26, 23, 20);
-      pdf.setFont('helvetica', 'bold');
-      pdf.setFontSize(26);
-      const splitTitle = pdf.splitTextToSize(product.title, pdfWidth * 0.82);
-      pdf.text(splitTitle, pdfWidth / 2, pdfHeight * 0.40, { align: 'center' });
-
-      pdf.setFont('helvetica', 'normal');
-      pdf.setFontSize(11);
-      pdf.setTextColor(112, 104, 96);
-      pdf.text(`Diproduksi secara instan oleh ALCO Product Forge`, pdfWidth / 2, pdfHeight * 0.85, { align: 'center' });
-
-      // Core content printing
-      const textLines = pdf.splitTextToSize(product.content, pdfWidth - 40);
-      let yPos = 25;
-
-      pdf.addPage();
-      pdf.setFillColor(252, 251, 249);
-      pdf.rect(0, 0, pdfWidth, pdfHeight, 'F');
-
-      for (let j = 0; j < textLines.length; j++) {
-        if (yPos > pdfHeight - 20) {
-          pdf.addPage();
-          pdf.setFillColor(252, 251, 249);
-          pdf.rect(0, 0, pdfWidth, pdfHeight, 'F');
-          yPos = 25;
-        }
-        const currentLine = textLines[j];
-        if (currentLine.startsWith('## ') || currentLine.startsWith('# ')) {
-          pdf.setFont('helvetica', 'bold');
-          pdf.setFontSize(15);
-          yPos += 5;
-          pdf.text(currentLine.replace(/#/g, '').trim(), 20, yPos);
-          yPos += 8;
-          pdf.setFont('helvetica', 'normal');
-          pdf.setFontSize(10.5);
-        } else {
-          pdf.text(currentLine, 20, yPos);
-          yPos += 5.5;
-        }
-      }
-
-      pdf.save(`ALCO_Archive_${product.type}_${Date.now()}.pdf`);
-      showNotification('PDF Berhasil Diunduh!', 'success');
+      prepareDesktopOutputFolder();
+      const result = await generateProductPdf({
+        product,
+        brandName: activeProject.brandIntelligence.brand_name,
+        niche: activeProject.brandIntelligence.niche,
+        watermark: '',
+      });
+      triggerFileDownload({
+        bytes: result.bytes,
+        filename: result.filename,
+        mimeType: 'application/pdf',
+      });
+      showNotification(`PDF "${result.filename}" berhasil diunduh!`, 'success');
     } catch (e) {
       console.error(e);
       showNotification('Gagal mengunduh PDF arsip.', 'error');
+    } finally {
+      setExportingLibrary(false);
+    }
+  };
+
+  const handleDownloadPromptTxt = (product: Product) => {
+    try {
+      prepareDesktopOutputFolder();
+      const payload = generatePromptPackText({
+        product,
+        brandName: activeProject.brandIntelligence.brand_name,
+      });
+      triggerFileDownload(payload);
+      showNotification(`Prompt teks "${payload.filename}" berhasil diunduh!`, 'success');
+    } catch (e) {
+      console.error(e);
+      showNotification('Gagal mengunduh file teks prompt.', 'error');
+    }
+  };
+
+  const handleDownloadTemplateXlsx = async (product: Product) => {
+    setExportingLibrary(true);
+    try {
+      prepareDesktopOutputFolder();
+      const payload = await generateTemplateXlsx({
+        product,
+        brandName: activeProject.brandIntelligence.brand_name,
+      });
+      triggerFileDownload(payload);
+      showNotification(`Workbook XLSX "${payload.filename}" berhasil diunduh!`, 'success');
+    } catch (e) {
+      console.error(e);
+      showNotification('Gagal mengunduh XLSX arsip.', 'error');
+    } finally {
+      setExportingLibrary(false);
+    }
+  };
+
+  const handleDownloadTemplateDocx = async (product: Product) => {
+    setExportingLibrary(true);
+    try {
+      prepareDesktopOutputFolder();
+      const payload = await generateProductDocx({
+        product,
+        brandName: activeProject.brandIntelligence.brand_name,
+      });
+      triggerFileDownload(payload);
+      showNotification(`Dokumen DOCX "${payload.filename}" berhasil diunduh!`, 'success');
+    } catch (e) {
+      console.error(e);
+      showNotification('Gagal mengunduh DOCX arsip.', 'error');
+    } finally {
+      setExportingLibrary(false);
     }
   };
 
@@ -269,22 +300,54 @@ export const ProductLibrary: React.FC<ProductLibraryProps> = ({
                 </div>
 
                 {/* Operations */}
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <button
                     onClick={() => handleCopyMarkdown(selectedProduct)}
-                    className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--surface2)] text-[var(--text2)] hover:bg-[var(--surface3)] border border-[var(--border)] rounded-lg text-xs font-semibold"
+                    className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--surface2)] text-[var(--text2)] hover:bg-[var(--surface3)] border border-[var(--border)] rounded-lg text-xs font-semibold cursor-pointer"
                   >
                     <Copy className="w-3.5 h-3.5" />
                     Copy Markdown
                   </button>
 
                   <button
-                    onClick={() => handleDownloadPDF(selectedProduct)}
-                    className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--text)] text-[var(--surface)] hover:opacity-90 rounded-lg text-xs font-bold"
+                    onClick={() => void handleDownloadPDF(selectedProduct)}
+                    disabled={exportingLibrary}
+                    className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--text)] text-[var(--surface)] hover:opacity-90 disabled:opacity-50 rounded-lg text-xs font-bold cursor-pointer disabled:cursor-not-allowed"
                   >
                     <Download className="w-3.5 h-3.5 text-[var(--gold)]" />
                     Unduh PDF
                   </button>
+
+                  {selectedProduct.type === 'prompt-pack' && (
+                    <button
+                      onClick={() => handleDownloadPromptTxt(selectedProduct)}
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--surface2)] text-[var(--text)] hover:bg-[var(--surface3)] border border-[var(--border)] rounded-lg text-xs font-semibold cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5 text-[var(--accent)]" />
+                      Unduh Prompt (.txt)
+                    </button>
+                  )}
+
+                  {selectedProduct.type === 'template-pack' && (
+                    <>
+                      <button
+                        onClick={() => void handleDownloadTemplateXlsx(selectedProduct)}
+                        disabled={exportingLibrary}
+                        className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--surface2)] text-[var(--text)] hover:bg-[var(--surface3)] border border-[var(--border)] rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        <Download className="w-3.5 h-3.5 text-[#10B981]" />
+                        Unduh XLSX
+                      </button>
+                      <button
+                        onClick={() => void handleDownloadTemplateDocx(selectedProduct)}
+                        disabled={exportingLibrary}
+                        className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--surface2)] text-[var(--text)] hover:bg-[var(--surface3)] border border-[var(--border)] rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        <Download className="w-3.5 h-3.5 text-[#2563EB]" />
+                        Unduh DOCX
+                      </button>
+                    </>
+                  )}
                 </div>
 
               </div>
@@ -347,13 +410,23 @@ export const ProductLibrary: React.FC<ProductLibraryProps> = ({
                       )}
                     </div>
 
-                    <div className="prose dark:prose-invert max-w-full text-[var(--text)] leading-relaxed">
-                      <ReactMarkdown>{selectedProduct.content}</ReactMarkdown>
+                    <div className="max-w-full text-[var(--text)] leading-relaxed">
+                      <UnifiedDocumentPreview
+                        markdown={selectedProduct.content}
+                        productType={selectedProduct.type}
+                        fallbackTitle={selectedProduct.title}
+                        onCopyPrompt={(_text, label) =>
+                          showNotification(`${label || 'Prompt'} tersalin ke clipboard!`, 'success')
+                        }
+                      />
                     </div>
                   </div>
                 ) : (
-                  <div className="prose dark:prose-invert max-w-full text-[var(--text)] leading-relaxed">
-                    <ReactMarkdown>{selectedProduct.marketingKit || ''}</ReactMarkdown>
+                  <div className="max-w-full text-[var(--text)] leading-relaxed">
+                    <UnifiedDocumentPreview
+                      markdown={selectedProduct.marketingKit || ''}
+                      fallbackTitle={selectedProduct.title}
+                    />
                   </div>
                 )}
 

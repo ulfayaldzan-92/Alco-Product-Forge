@@ -34,7 +34,7 @@ import {
   X,
   ExternalLink
 } from 'lucide-react';
-import ReactMarkdown from 'react-markdown';
+import { UnifiedDocumentPreview } from './UnifiedDocumentPreview';
 import { Project, ProductType, Product, AppState } from '../types';
 import { generateContent, generateAudioOverview, generateImage } from '../lib/gemini';
 import { createCompletionHandoff, offerProductTypes } from '../lib/offerHandoff';
@@ -56,8 +56,14 @@ import {
   type TemplateFormatStyle,
   type TemplatePeriod,
 } from '../lib/productProfiles';
-import jsPDF from 'jspdf';
-import html2canvas from 'html2canvas';
+import { generateProductPdf } from '../lib/documentPdf';
+import {
+  generateProductDocx,
+  generatePromptPackText,
+  generateTemplateXlsx,
+  triggerFileDownload,
+} from '../lib/documentExports';
+import { desktopDatabase } from '../lib/forgeBackup';
 
 // Helper to get printable product titles from Markdown
 function getProductTitle(markdown: string, fallback: string): string {
@@ -143,7 +149,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
     ? `${prompt}\n\nBrief item produksi (fokuskan isi hanya pada item ini tanpa mencampurkan produk atau bonus lain):\n${productionItem.description}`
     : prompt;
   const [config, setConfig] = useState<ProductProfileConfig>(DEFAULT_PRODUCT_PROFILE_CONFIG);
-  const [pdfWatermark, setPdfWatermark] = useState('ALCO Product Forge Document');
+  const [pdfWatermark, setPdfWatermark] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   const updateConfig = <K extends keyof ProductProfileConfig>(key: K, value: ProductProfileConfig[K]) => {
@@ -550,142 +556,90 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
     }
   };
 
+  const prepareDesktopOutputFolder = () => {
+    if (desktopDatabase?.resolveProjectOutput && activeProject.ecosystemProjectId) {
+      void desktopDatabase.resolveProjectOutput(activeProject.id, 'Produk').catch(() => undefined);
+    }
+  };
+
   const handleDownloadPDF = async () => {
     if (!generatedProduct) return;
     setAppState(prev => ({ ...prev, isDownloadingPDF: true }));
-    showNotification('Mempersiapkan layout lembar PDF berkelas...', 'info');
+    showNotification('Mempersiapkan layout PDF profesional...', 'info');
 
     try {
-      const pdf = new jsPDF('p', 'mm', 'a4');
-      const pdfWidth = pdf.internal.pageSize.getWidth();
-      const pdfHeight = pdf.internal.pageSize.getHeight();
-
-      // Clean metadata text setup
-      pdf.setProperties({
-        title: generatedProduct.title,
-        subject: activeProject.brandIntelligence.niche,
-        author: activeProject.brandIntelligence.brand_name
+      prepareDesktopOutputFolder();
+      const result = await generateProductPdf({
+        product: generatedProduct,
+        brandName: activeProject.brandIntelligence.brand_name,
+        niche: activeProject.brandIntelligence.niche,
+        watermark: pdfWatermark,
       });
-
-      // Cover Page rendering directly
-      if (generatedProduct.coverImage) {
-        pdf.addImage(generatedProduct.coverImage, 'JPEG', 0, 0, pdfWidth, pdfHeight, undefined, 'FAST');
-        
-        // Solid aesthetic bottom box
-        pdf.setFillColor(20, 18, 16);
-        pdf.rect(0, pdfHeight * 0.70, pdfWidth, pdfHeight * 0.30, 'F');
-
-        // Gold highlight border line
-        pdf.setFillColor(184, 150, 90);
-        pdf.rect(0, pdfHeight * 0.70, pdfWidth, 4, 'F');
-
-        pdf.setTextColor(255, 255, 255);
-        pdf.setFont('helvetica', 'bold');
-        pdf.setFontSize(24);
-        
-        const splitTitle = pdf.splitTextToSize(generatedProduct.title.toUpperCase(), pdfWidth * 0.85);
-        pdf.text(splitTitle, pdfWidth / 2, pdfHeight * 0.82, { align: 'center' });
-
-        pdf.setFontSize(10);
-        pdf.setFont('helvetica', 'normal');
-        pdf.setTextColor(180, 180, 180);
-        pdf.text(`PERSEMBAHAN DARI: ${activeProject.brandIntelligence.brand_name.toUpperCase()}`, pdfWidth / 2, pdfHeight * 0.94, { align: 'center' });
-      } else {
-        // Minimalist corporate cover if helper graphics isn't generated
-        pdf.setFillColor(248, 246, 242);
-        pdf.rect(0, 0, pdfWidth, pdfHeight, 'F');
-        
-        pdf.setFillColor(196, 168, 130);
-        pdf.rect(20, 20, pdfWidth - 40, pdfHeight - 40, 'D');
-
-        pdf.setTextColor(26, 23, 20);
-        pdf.setFont('helvetica', 'bold');
-        pdf.setFontSize(28);
-        const splitTitle = pdf.splitTextToSize(generatedProduct.title, pdfWidth * 0.75);
-        pdf.text(splitTitle, pdfWidth / 2, pdfHeight * 0.35, { align: 'center' });
-
-        pdf.setFontSize(14);
-        pdf.setFont('helvetica', 'normal');
-        pdf.setTextColor(155, 126, 90);
-        pdf.text(activeProject.brandIntelligence.niche, pdfWidth / 2, pdfHeight * 0.50, { align: 'center' });
-
-        pdf.setFontSize(11);
-        pdf.setFont('helvetica', 'italic');
-        pdf.setTextColor(112, 104, 96);
-        pdf.text(`Diproduksi secara instan oleh ALCO Product Forge`, pdfWidth / 2, pdfHeight * 0.80, { align: 'center' });
-      }
-
-      // Material pages printing
-      // Break the markdown into chapters or logical pages for print formatting
-      const mainMarkdown = generatedProduct.content;
-      const rawPages = mainMarkdown.split(/## /);
-      
-      for (let i = 0; i < rawPages.length; i++) {
-        const rawContent = rawPages[i].trim();
-        if (!rawContent) continue;
-
-        pdf.addPage();
-        
-        // Page background color cream
-        pdf.setFillColor(252, 251, 249);
-        pdf.rect(0, 0, pdfWidth, pdfHeight, 'F');
-
-        // Header watermark
-        pdf.setFont('helvetica', 'normal');
-        pdf.setFontSize(8);
-        pdf.setTextColor(180, 175, 170);
-        pdf.text(pdfWatermark.toUpperCase(), 20, 12);
-        pdf.rect(20, 14, pdfWidth - 40, 0.2, 'F'); // Thin decorative line
-
-        const printedContent = i === 0 ? rawContent : `## ${rawContent}`;
-        pdf.setTextColor(40, 36, 30);
-        pdf.setFont('helvetica', 'normal');
-        pdf.setFontSize(10.5);
-
-        // Splitting logic for safe pagination fits
-        const textLines = pdf.splitTextToSize(printedContent, pdfWidth - 40);
-        
-        // If lines are bigger, print with multi-page flow checks
-        let yPos = 25;
-        for (let j = 0; j < textLines.length; j++) {
-          if (yPos > pdfHeight - 20) {
-            pdf.addPage();
-            // Cream page back
-            pdf.setFillColor(252, 251, 249);
-            pdf.rect(0, 0, pdfWidth, pdfHeight, 'F');
-            
-            // Reapply headers
-            pdf.setFont('helvetica', 'normal');
-            pdf.setFontSize(8);
-            pdf.setTextColor(180, 175, 170);
-            pdf.text(pdfWatermark.toUpperCase(), 20, 12);
-            pdf.rect(20, 14, pdfWidth - 40, 0.2, 'F');
-
-            yPos = 25;
-          }
-          const currentLine = textLines[j];
-          if (currentLine.startsWith('## ') || currentLine.startsWith('# ')) {
-            pdf.setFont('helvetica', 'bold');
-            pdf.setFontSize(16);
-            yPos += 5;
-            pdf.text(currentLine.replace(/#/g, '').trim(), 20, yPos);
-            yPos += 8;
-            pdf.setFont('helvetica', 'normal');
-            pdf.setFontSize(10.5);
-          } else {
-            pdf.text(currentLine, 20, yPos);
-            yPos += 5.5;
-          }
-        }
-      }
-
-      pdf.save(`ALCO_Product_${generatedProduct.type}_${Date.now()}.pdf`);
-      showNotification('PDF Berhasil Diunduh!', 'success');
+      triggerFileDownload({
+        bytes: result.bytes,
+        filename: result.filename,
+        mimeType: 'application/pdf',
+      });
+      showNotification(`PDF "${result.filename}" berhasil diunduh!`, 'success');
     } catch (err) {
       console.error(err);
       showNotification('Gagal mengekspor PDF.', 'error');
     } finally {
       setAppState(prev => ({ ...prev, isDownloadingPDF: false }));
+    }
+  };
+
+  const handleDownloadPromptTxt = () => {
+    if (!generatedProduct) return;
+    try {
+      prepareDesktopOutputFolder();
+      const payload = generatePromptPackText({
+        product: generatedProduct,
+        brandName: activeProject.brandIntelligence.brand_name,
+      });
+      triggerFileDownload(payload);
+      showNotification(`Prompt teks "${payload.filename}" berhasil diunduh!`, 'success');
+    } catch (err) {
+      console.error(err);
+      showNotification('Gagal mengekspor file teks prompt.', 'error');
+    }
+  };
+
+  const handleDownloadTemplateXlsx = async () => {
+    if (!generatedProduct) return;
+    setActionBusy(true);
+    try {
+      prepareDesktopOutputFolder();
+      const payload = await generateTemplateXlsx({
+        product: generatedProduct,
+        brandName: activeProject.brandIntelligence.brand_name,
+      });
+      triggerFileDownload(payload);
+      showNotification(`Workbook XLSX "${payload.filename}" berhasil diunduh!`, 'success');
+    } catch (err) {
+      console.error(err);
+      showNotification('Gagal mengekspor XLSX.', 'error');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleDownloadTemplateDocx = async () => {
+    if (!generatedProduct) return;
+    setActionBusy(true);
+    try {
+      prepareDesktopOutputFolder();
+      const payload = await generateProductDocx({
+        product: generatedProduct,
+        brandName: activeProject.brandIntelligence.brand_name,
+      });
+      triggerFileDownload(payload);
+      showNotification(`Dokumen DOCX "${payload.filename}" berhasil diunduh!`, 'success');
+    } catch (err) {
+      console.error(err);
+      showNotification('Gagal mengekspor DOCX.', 'error');
+    } finally {
+      setActionBusy(false);
     }
   };
 
@@ -1379,9 +1333,10 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                     </div>
 
                     <div className="space-y-1">
-                      <label className="text-[9px] font-bold text-[var(--text3)]">PDF WATERMARK FOOTER</label>
+                      <label className="text-[9px] font-bold text-[var(--text3)]">PDF WATERMARK FOOTER (OPSIONAL)</label>
                       <input
                         type="text"
+                        placeholder="Kosongkan agar dokumen pembeli bersih tanpa watermark"
                         value={pdfWatermark}
                         onChange={(e) => setPdfWatermark(e.target.value)}
                         className="w-full bg-[var(--surface2)] text-[var(--text)] text-xs border border-[var(--border)] rounded-xl px-2.5 py-2 focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
@@ -1489,10 +1444,10 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                   </div>
 
                   {/* Operational Export Actions */}
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                     <button
                       onClick={handleCopyRichText}
-                      className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--surface2)] text-[var(--text2)] hover:bg-[var(--surface3)] border border-[var(--border)] rounded-lg text-xs font-semibold"
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--surface2)] text-[var(--text2)] hover:bg-[var(--surface3)] border border-[var(--border)] rounded-lg text-xs font-semibold cursor-pointer"
                       title="Salin isi penuh ke clipboard"
                     >
                       <Copy className="w-3.5 h-3.5" />
@@ -1501,14 +1456,51 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
 
                     <button
                       onClick={handleDownloadPDF}
-                      className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--text)] text-[var(--surface)] hover:opacity-90 rounded-lg text-xs font-bold"
+                      disabled={isGeneratingAny}
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--text)] text-[var(--surface)] hover:opacity-90 disabled:opacity-50 rounded-lg text-xs font-bold cursor-pointer disabled:cursor-not-allowed"
                     >
                       <Download className="w-3.5 h-3.5 text-[var(--gold)]" />
                       Unduh PDF
                     </button>
+
+                    {generatedProduct.type === 'prompt-pack' && (
+                      <button
+                        onClick={handleDownloadPromptTxt}
+                        disabled={isGeneratingAny}
+                        className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--surface2)] text-[var(--text)] hover:bg-[var(--surface3)] border border-[var(--border)] rounded-lg text-xs font-semibold cursor-pointer"
+                        title="Unduh kumpulan prompt siap salin (.txt)"
+                      >
+                        <Download className="w-3.5 h-3.5 text-[var(--accent)]" />
+                        Unduh Prompt (.txt)
+                      </button>
+                    )}
+
+                    {generatedProduct.type === 'template-pack' && (
+                      <>
+                        <button
+                          onClick={handleDownloadTemplateXlsx}
+                          disabled={isGeneratingAny}
+                          className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--surface2)] text-[var(--text)] hover:bg-[var(--surface3)] border border-[var(--border)] rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
+                          title="Unduh spreadsheet Excel siap pakai (.xlsx)"
+                        >
+                          <Download className="w-3.5 h-3.5 text-[#10B981]" />
+                          Unduh XLSX
+                        </button>
+                        <button
+                          onClick={handleDownloadTemplateDocx}
+                          disabled={isGeneratingAny}
+                          className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--surface2)] text-[var(--text)] hover:bg-[var(--surface3)] border border-[var(--border)] rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
+                          title="Unduh dokumen Word siap edit (.docx)"
+                        >
+                          <Download className="w-3.5 h-3.5 text-[#2563EB]" />
+                          Unduh DOCX
+                        </button>
+                      </>
+                    )}
+
                     <button
                       onClick={handleDownloadProductBlueprint}
-                      className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--surface2)] text-[var(--text2)] hover:bg-[var(--surface3)] border border-[var(--border)] rounded-lg text-xs font-semibold"
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--surface2)] text-[var(--text2)] hover:bg-[var(--surface3)] border border-[var(--border)] rounded-lg text-xs font-semibold cursor-pointer"
                       title="Unduh data produk untuk diteruskan ke aplikasi ALCO lain"
                     >
                       <FileText className="w-3.5 h-3.5" />
@@ -1537,7 +1529,14 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                         </div>
                       )}
 
-                      <ReactMarkdown>{generatedProduct.content}</ReactMarkdown>
+                      <UnifiedDocumentPreview
+                        markdown={generatedProduct.content}
+                        productType={generatedProduct.type}
+                        fallbackTitle={generatedProduct.title}
+                        onCopyPrompt={(_text, label) =>
+                          showNotification(`${label || 'Prompt'} tersalin ke clipboard!`, 'success')
+                        }
+                      />
                     </div>
                   </div>
                 )}
@@ -1575,7 +1574,10 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                             <Copy className="w-3.5 h-3.5" /> Salin Copy
                           </button>
                         </div>
-                        <ReactMarkdown>{generatedProduct.marketingKit}</ReactMarkdown>
+                        <UnifiedDocumentPreview
+                          markdown={generatedProduct.marketingKit}
+                          fallbackTitle={generatedProduct.title}
+                        />
                       </div>
                     )}
                   </div>

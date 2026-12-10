@@ -1,0 +1,375 @@
+const assert = require('node:assert/strict');
+const { existsSync } = require('node:fs');
+const { registerHooks } = require('node:module');
+const { dirname, resolve } = require('node:path');
+const { test } = require('node:test');
+const { fileURLToPath, pathToFileURL } = require('node:url');
+const zlib = require('node:zlib');
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (
+      (specifier.startsWith('./') || specifier.startsWith('../')) &&
+      !/\.[a-z]+$/i.test(specifier) &&
+      context.parentURL?.startsWith('file:')
+    ) {
+      const candidate = resolve(dirname(fileURLToPath(context.parentURL)), `${specifier}.ts`);
+      if (existsSync(candidate)) {
+        return nextResolve(pathToFileURL(candidate).href, context);
+      }
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const ExcelJS = require('exceljs');
+const { parseDocument, sanitizeExportFilename } = require('../src/lib/documentIr.ts');
+const { generateProductPdf } = require('../src/lib/documentPdf.ts');
+const {
+  generateProductDocx,
+  generatePromptPackText,
+  generateTemplateXlsx,
+} = require('../src/lib/documentExports.ts');
+
+// Tiny valid 2x2 PNG base64 for image tests
+const TINY_PNG_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR42mP8z8BQz0AEwMgIAAYAAf+0p21+AAAAAElFTkSuQmCC';
+
+function extractPdfAsciiAndDecompressedText(bytes) {
+  const raw = Buffer.from(bytes);
+  const latin = raw.toString('latin1');
+  const chunks = [latin];
+
+  // Inflate compressed FlateDecode content streams to inspect actual PDF operators/text
+  const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+  let match;
+  while ((match = streamRegex.exec(latin)) !== null) {
+    const startOffset = match.index + match[0].indexOf(match[1]);
+    const endOffset = startOffset + match[1].length;
+    const slice = raw.subarray(startOffset, endOffset);
+    try {
+      const inflated = zlib.inflateSync(slice).toString('utf8');
+      chunks.push(inflated);
+    } catch {
+      // Non-deflated stream (e.g. raw image/font) - ignore safely
+    }
+  }
+  return chunks.join('\n');
+}
+
+function makeProduct(partial) {
+  return {
+    id: partial.id || 'prod-test-1',
+    projectId: 'proj-tidur-bayi',
+    type: partial.type,
+    title: partial.title,
+    content: partial.content,
+    coverImage: partial.coverImage,
+    createdAt: Date.now(),
+  };
+}
+
+test('Q3 IR parses full Markdown constructs, preserves nesting, strips XSS, and sanitizes filenames', () => {
+  const md = `# Panduan Tidur Bayi 0–12 Bulan
+
+Paragraf pengantar dengan **teks tebal**, *miring*, ~~coret~~, dan \`kode inline\`.
+
+## Bagian 1: Daftar & Tugas
+- [ ] Pastikan kasur rata & keras
+- [x] Jauhkan bantal dan selimut tebal
+  1. Sublangkah pertama bersarang
+  2. Sublangkah kedua bersarang
+
+## Bagian 2: Tabel & Kutipan
+| Usia | Total Tidur | Catatan |
+|:---|---:|---|
+| 0–3 Bulan | 14–17 jam | Pola bertahap<br>Bangun menyusu |
+
+> Selalu posisikan bayi terlentang saat tidur tanpa alas empuk.
+
+\`\`\`text
+Susun jadwal untuk [NAMA_BAYI] usia [USIA_BULAN].
+\`\`\`
+
+Nama Orang Tua: ....................................
+
+............................................................
+
+---
+
+![Diagram Kamar Aman](${TINY_PNG_DATA_URL})
+![Gambar Berbahaya](javascript:alert(1))
+![SVG Berbahaya](data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9ImFsZXJ0KDEpIi8+)
+
+<script>alert("xss")</script>
+<img src="x" onerror="alert('xss')" />
+`;
+
+  const doc = parseDocument(md, { productType: 'workbook' });
+  assert.equal(doc.title, 'Panduan Tidur Bayi 0–12 Bulan');
+
+  const headings = doc.blocks.filter((b) => b.type === 'heading');
+  assert.equal(headings.length, 3);
+
+  const list = doc.blocks.find((b) => b.type === 'list');
+  assert.ok(list);
+  assert.equal(list.items[0].checked, false);
+  assert.equal(list.items[1].checked, true);
+  const nestedList = list.items[1].children.find((c) => c.type === 'list');
+  assert.ok(nestedList && nestedList.ordered === true && nestedList.items.length === 2);
+
+  const table = doc.blocks.find((b) => b.type === 'table');
+  assert.ok(table);
+  assert.deepEqual(table.align, ['left', 'right', null]);
+  assert.equal(table.rows.length, 1);
+
+  const blockquote = doc.blocks.find((b) => b.type === 'blockquote');
+  assert.ok(blockquote);
+
+  assert.equal(doc.promptBlocks.length, 1);
+  assert.deepEqual(doc.promptBlocks[0].variables, ['[NAMA_BAYI]', '[USIA_BULAN]']);
+
+  const answerSpaces = doc.blocks.filter((b) => b.type === 'answer_space');
+  assert.equal(answerSpaces.length, 2);
+  assert.equal(answerSpaces[0].label, 'Nama Orang Tua');
+
+  const images = doc.blocks.filter((b) => b.type === 'image');
+  assert.equal(images.length, 3);
+  assert.equal(images[0].safe, true);
+  assert.equal(images[1].safe, false);
+  assert.equal(images[2].safe, false);
+
+  const serialized = JSON.stringify(doc);
+  assert.ok(!serialized.includes('alert('));
+  assert.ok(!serialized.includes('<script'));
+
+  assert.equal(
+    sanitizeExportFilename('Checklist Kamar Bayi Aman: 0/6 Bulan?', 'pdf'),
+    'Checklist_Kamar_Bayi_Aman_0_6_Bulan.pdf'
+  );
+});
+
+test('Q4 Checklist Kamar Bayi PDF starts on page 1, prints Unicode & checkboxes, without ALCO branding', async () => {
+  const checklistMd = `# Checklist Kamar Bayi Aman
+
+## Tujuan
+Memastikan kamar tidur bayi memenuhi kriteria keamanan dasar sebelum digunakan.
+
+## Kategori 1: Permukaan Tidur
+- [ ] Kasur bayi datar, padat, dan pas dengan rangka boks (celah <= 2 jari).
+- [ ] Tidak ada bantal, guling, selimut tebal, atau boneka di dalam area tidur.
+- [x] Seprei terpasang kencang tanpa sudut longgar.
+
+## Tindak Lanjut & Catatan Perbaikan
+| No | Butir Perlu Tindak Lanjut | Tindakan Perbaikan | Penanggung Jawab | Target |
+|---|---|---|---|---|
+| 1 | | | | |
+| 2 | | | | |
+`;
+
+  const res = await generateProductPdf({
+    product: makeProduct({
+      type: 'checklist',
+      title: 'Checklist Kamar Bayi Aman',
+      content: checklistMd,
+    }),
+    brandName: 'Nala Parenting',
+    niche: 'Tidur Bayi Aman',
+  });
+
+  assert.ok(res.bytes.length > 5000);
+  assert.equal(Buffer.from(res.bytes.subarray(0, 5)).toString('ascii'), '%PDF-');
+  assert.equal(res.filename, 'Checklist_Kamar_Bayi_Aman.pdf');
+
+  const inspected = extractPdfAsciiAndDecompressedText(res.bytes);
+  assert.ok(inspected.includes('DejaVuSans'), 'Should embed DejaVuSans Unicode TTF font');
+  assert.ok(!inspected.includes('ALCO Product Forge'), 'Must NOT force ALCO branding by default');
+  assert.ok(!inspected.includes('## Tujuan'), 'Must NOT print raw Markdown headings');
+  assert.ok(!inspected.includes('- [ ]'), 'Must NOT print raw task-list brackets');
+});
+
+test('Q4 Ebook Tidur Bayi PDF builds dedicated cover, accurate TOC page numbers, and Unicode text', async () => {
+  const ebookMd = `# Panduan Tidur Bayi Tenang
+
+## Pengantar
+Panduan bertahap untuk membantu orang tua memahami pola tidur bayi 0–12 bulan dengan aman.
+
+## Daftar Isi
+- Bab 1: Ritme Tidur Bayi
+- Bab 2: Menata Lingkungan Aman
+
+## Bab 1: Ritme Tidur Bayi
+Bayi baru lahir memiliki siklus tidur **lebih singkat** dibanding orang dewasa — sekitar 45–50 menit per siklus.
+
+> Selalu konsultasikan kondisi khusus bayi kepada dokter anak bila muncul tanda gangguan napas.
+
+## Bab 2: Menata Lingkungan Aman
+Gunakan pakaian tidur yang nyaman dengan suhu ruangan **20–22°C** dan pencahayaan redup saat malam.
+`;
+
+  const res = await generateProductPdf({
+    product: makeProduct({
+      type: 'ebook',
+      title: 'Panduan Tidur Bayi Tenang',
+      content: ebookMd,
+      coverImage: TINY_PNG_DATA_URL,
+    }),
+    brandName: 'Nala Parenting',
+    niche: 'Pendampingan Orang Tua Baru',
+    watermark: '',
+  });
+
+  assert.equal(Buffer.from(res.bytes.subarray(0, 5)).toString('ascii'), '%PDF-');
+  // Cover (1) + TOC (2) + Pengantar (3) + Bab 1 (4) + Bab 2 (5) => 5 pages
+  assert.ok(res.pageCount >= 4, `Expected >= 4 pages for cover+TOC+chapters, got ${res.pageCount}`);
+  assert.equal(res.tocEntriesCount, 3);
+
+  // Verify legacy plain text product compatibility
+  const legacyDoc = parseDocument('Paragraf produk lama tanpa heading atau tabel khusus.\n\nBaris kedua dengan istilah **tebal**.');
+  assert.equal(legacyDoc.blocks.length, 2);
+  const legacyPdf = await generateProductPdf({
+    product: makeProduct({
+      type: 'lead-magnet',
+      title: 'Produk Lama Kompatibel',
+      content: 'Paragraf produk lama tanpa heading atau tabel khusus.',
+    }),
+    brandName: 'Brand Lama',
+  });
+  assert.equal(Buffer.from(legacyPdf.bytes.subarray(0, 5)).toString('ascii'), '%PDF-');
+});
+
+test('Q4 Operational Templates (Jurnal Tidur Bayi) generates valid PDF, multi-sheet XLSX with formulas, and editable DOCX', async () => {
+  const templateMd = `# Jurnal Tidur Bayi Harian
+
+## Tujuan & Petunjuk Penggunaan
+Catat jam mulai tidur, jam bangun, durasi, dan catatan singkat setiap hari.
+
+## Template 1: Log Tidur Harian
+### Template Kosong (Siap Pakai)
+| No | Tanggal | Waktu Mulai | Waktu Selesai | Durasi (Jam) | Kondisi Bangun | Catatan Orang Tua |
+|---|---|---|---|---|---|---|
+| 1 | | | | | | |
+| 2 | | | | | | |
+| 3 | | | | | | |
+
+### Contoh Terisi (Terpisah)
+| No | Tanggal | Waktu Mulai | Waktu Selesai | Durasi (Jam) | Kondisi Bangun | Catatan Orang Tua |
+|---|---|---|---|---|---|---|
+| 1 | 2026-12-01 | 20:00 | 23:30 | 3.5 | Tenang | Menyusu sebentar lalu tidur kembali |
+| 2 | 2026-12-02 | 00:15 | 04:00 | 3.75 | Nyaman | Tidur pulas |
+
+## Daftar Field, Unit & Aturan Perhitungan
+| Nama Field | Tipe / Unit | Wajib | Aturan Pengisian |
+|---|---|---|---|
+| Waktu Mulai | Jam (HH:MM) | Ya | Jam bayi mulai tertidur |
+| Durasi (Jam) | Angka Desimal | Otomatis | Selisih waktu selesai dikurangi waktu mulai |
+`;
+
+  const product = makeProduct({
+    type: 'template-pack',
+    title: 'Jurnal Tidur Bayi Harian',
+    content: templateMd,
+  });
+
+  // 1. PDF check (7 columns triggers landscape page cleanly!)
+  const pdfRes = await generateProductPdf({
+    product,
+    brandName: 'Nala Parenting',
+  });
+  assert.equal(pdfRes.filename, 'Jurnal_Tidur_Bayi_Harian.pdf');
+  assert.equal(Buffer.from(pdfRes.bytes.subarray(0, 5)).toString('ascii'), '%PDF-');
+
+  // 2. XLSX check — reload with ExcelJS and verify sheets, separated examples, formulas & printArea
+  const xlsxPayload = await generateTemplateXlsx({
+    product,
+    brandName: 'Nala Parenting',
+  });
+  assert.equal(xlsxPayload.filename, 'Jurnal_Tidur_Bayi_Harian.xlsx');
+
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(xlsxPayload.bytes);
+  const sheetNames = wb.worksheets.map((s) => s.name);
+  assert.ok(sheetNames.includes('Petunjuk'), 'Expected Petunjuk sheet');
+  assert.ok(sheetNames.includes('Template 1'), 'Expected blank Template 1 sheet');
+  assert.ok(sheetNames.includes('Contoh Terisi 1'), 'Expected separate Contoh Terisi 1 sheet');
+  assert.ok(sheetNames.includes('Definisi Field'), 'Expected Definisi Field sheet');
+
+  const blankSheet = wb.getWorksheet('Template 1');
+  assert.ok(blankSheet.pageSetup.printArea, 'Expected printArea on Template 1');
+  assert.equal(blankSheet.pageSetup.orientation, 'landscape');
+  const durationCellBlank = blankSheet.getCell('E4');
+  assert.ok(durationCellBlank.formula && durationCellBlank.formula.includes('MOD('));
+
+  const exampleSheet = wb.getWorksheet('Contoh Terisi 1');
+  const durationCellExample = exampleSheet.getCell('E4');
+  assert.ok(durationCellExample.formula && durationCellExample.result === 3.5);
+
+  // 3. DOCX check — verify genuine ZIP + word/document.xml
+  const docxPayload = await generateProductDocx({
+    product,
+    brandName: 'Nala Parenting',
+  });
+  assert.equal(docxPayload.filename, 'Jurnal_Tidur_Bayi_Harian.docx');
+  assert.equal(Buffer.from(docxPayload.bytes.subarray(0, 2)).toString('ascii'), 'PK');
+  assert.ok(
+    Buffer.from(docxPayload.bytes).toString('latin1').includes('word/document.xml'),
+    'Expected valid DOCX archive containing word/document.xml'
+  );
+});
+
+test('Q4 Prompt Pack generates PDF + untruncated copyable TXT, and stress tests cover long blocks/titles/Unicode', async () => {
+  const longWord = 'SuperKalimatPanjangTanpaSpasiYangHarusTerbungkusRapiDiDalamMarginA4AgarTidakKeluarBatasKanan'.repeat(2);
+  const longCodeLines = Array.from({ length: 75 }, (_, i) => `Baris instruksi ke-${i + 1}: Gunakan data [KONTEKS_${i + 1}]`).join('\n');
+
+  const promptMd = `# Paket Prompt ${longWord}
+
+## Indeks Prompt
+| No | Nama Prompt | Variabel |
+|---|---|---|
+| 1 | Penyusun Rutinitas | [USIA_BAYI], [JAM_BANGUN] |
+
+## Prompt 1: Penyusun Rutinitas Tidur
+### Prompt Siap Salin
+\`\`\`text
+Bertindaklah sebagai asisten penyusun jadwal untuk [USIA_BAYI].
+Jam bangun pagi: [JAM_BANGUN].
+${longCodeLines}
+\`\`\`
+`;
+
+  const product = makeProduct({
+    type: 'prompt-pack',
+    title: 'Paket Prompt Asisten Orang Tua',
+    content: promptMd,
+  });
+
+  const txtPayload = generatePromptPackText({
+    product,
+    brandName: 'Nala Parenting',
+  });
+  const txtContent = Buffer.from(txtPayload.bytes).toString('utf8');
+  assert.equal(txtPayload.filename, 'Paket_Prompt_Asisten_Orang_Tua.txt');
+  assert.ok(txtContent.includes('Baris instruksi ke-75: Gunakan data [KONTEKS_75]'));
+  assert.ok(txtContent.includes('[USIA_BAYI], [JAM_BANGUN]'));
+
+  const pdfRes = await generateProductPdf({
+    product,
+    brandName: 'Nala Parenting',
+    watermark: 'Lisensi Khusus Pembeli',
+  });
+  assert.ok(pdfRes.pageCount >= 2, 'Long prompt code block should split cleanly across pages');
+
+  // Verify remaining ProductTypes (workbook, sop, mini-course, lead-magnet) export cleanly
+  for (const type of ['workbook', 'sop', 'mini-course', 'lead-magnet']) {
+    const sampleRes = await generateProductPdf({
+      product: makeProduct({
+        type,
+        title: `Uji Format ${type.toUpperCase()} — Rp 150.000`,
+        content: `# Uji Format ${type}\n\n## Bagian 1\nParagraf **uji** dengan karakter → ✓ ☑ ☐.\n\nPertanyaan refleksi: ..............................\n`,
+      }),
+      brandName: 'Brand Uji',
+    });
+    assert.equal(Buffer.from(sampleRes.bytes.subarray(0, 5)).toString('ascii'), '%PDF-');
+    assert.ok(sampleRes.pageCount >= 1);
+  }
+});

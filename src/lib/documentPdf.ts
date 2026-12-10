@@ -1,0 +1,1326 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import type { Product } from '../types';
+import {
+  inlinesToPlainText,
+  parseDocument,
+  sanitizeExportFilename,
+  sanitizeImageUrl,
+  type DocumentBlock,
+  type InlineNode,
+  type ListItemNode,
+} from './documentIr';
+import { getProductLayoutProfile, type ProductLayoutProfile } from './documentLayout';
+import {
+  applyPdfFontStyle,
+  ensurePdfFontsLoaded,
+  registerPdfFonts,
+  sanitizeTextForPdf,
+} from './pdfFonts';
+
+export interface PdfExportOptions {
+  product: Product;
+  brandName: string;
+  niche?: string;
+  watermark?: string;
+}
+
+export interface PdfBuildResult {
+  pdf: jsPDF;
+  bytes: Uint8Array;
+  filename: string;
+  pageCount: number;
+  tocEntriesCount: number;
+}
+
+interface InlineRunToken {
+  text: string;
+  bold: boolean;
+  italic: boolean;
+  mono: boolean;
+  strike: boolean;
+  link: boolean;
+  isWhitespace: boolean;
+  isBreak?: boolean;
+}
+
+interface WrappedRunLine {
+  tokens: InlineRunToken[];
+  height: number;
+}
+
+interface RenderedTocItem {
+  text: string;
+  depth: number;
+  pageNumber: number;
+}
+
+interface ColorRgb {
+  r: number;
+  g: number;
+  b: number;
+}
+
+const COLORS = {
+  ink: { r: 28, g: 25, b: 23 } as ColorRgb,
+  muted: { r: 100, g: 94, b: 86 } as ColorRgb,
+  subtle: { r: 148, g: 142, b: 134 } as ColorRgb,
+  accent: { r: 161, g: 112, b: 54 } as ColorRgb,
+  accentSoft: { r: 247, g: 242, b: 235 } as ColorRgb,
+  border: { r: 214, g: 208, b: 199 } as ColorRgb,
+  surface: { r: 248, g: 246, b: 242 } as ColorRgb,
+  white: { r: 255, g: 255, b: 255 } as ColorRgb,
+  codeBg: { r: 243, g: 244, b: 246 } as ColorRgb,
+  link: { r: 29, g: 78, b: 216 } as ColorRgb,
+};
+
+function setTextColor(pdf: jsPDF, c: ColorRgb) {
+  pdf.setTextColor(c.r, c.g, c.b);
+}
+
+function setDrawColor(pdf: jsPDF, c: ColorRgb) {
+  pdf.setDrawColor(c.r, c.g, c.b);
+}
+
+function setFillColor(pdf: jsPDF, c: ColorRgb) {
+  pdf.setFillColor(c.r, c.g, c.b);
+}
+
+function ptToMm(pt: number): number {
+  return pt * 0.352778;
+}
+
+function flattenInlinesToTokens(
+  inlines: InlineNode[],
+  style: { bold: boolean; italic: boolean; mono: boolean; strike: boolean; link: boolean }
+): InlineRunToken[] {
+  const out: InlineRunToken[] = [];
+
+  for (const node of inlines) {
+    switch (node.type) {
+      case 'text': {
+        const clean = sanitizeTextForPdf(node.value);
+        const parts = clean.split(/(\s+)/);
+        for (const part of parts) {
+          if (!part) continue;
+          if (/^\s+$/.test(part)) {
+            out.push({
+              text: part.includes('\n') ? ' ' : part,
+              ...style,
+              isWhitespace: true,
+            });
+          } else {
+            out.push({
+              text: part,
+              ...style,
+              isWhitespace: false,
+            });
+          }
+        }
+        break;
+      }
+      case 'inlineCode': {
+        const clean = sanitizeTextForPdf(node.value);
+        const parts = clean.split(/(\s+)/);
+        for (const part of parts) {
+          if (!part) continue;
+          out.push({
+            text: part,
+            ...style,
+            mono: true,
+            isWhitespace: /^\s+$/.test(part),
+          });
+        }
+        break;
+      }
+      case 'strong':
+        out.push(...flattenInlinesToTokens(node.children, { ...style, bold: true }));
+        break;
+      case 'emphasis':
+        out.push(...flattenInlinesToTokens(node.children, { ...style, italic: true }));
+        break;
+      case 'delete':
+        out.push(...flattenInlinesToTokens(node.children, { ...style, strike: true }));
+        break;
+      case 'link':
+        out.push(
+          ...flattenInlinesToTokens(node.children, {
+            ...style,
+            link: node.safe,
+          })
+        );
+        break;
+      case 'image':
+        if (node.alt) {
+          out.push({
+            text: `[${sanitizeTextForPdf(node.alt)}]`,
+            ...style,
+            italic: true,
+            isWhitespace: false,
+          });
+        }
+        break;
+      case 'break':
+        out.push({
+          text: '',
+          ...style,
+          isWhitespace: false,
+          isBreak: true,
+        });
+        break;
+    }
+  }
+
+  return out;
+}
+
+function splitWordToFit(
+  pdf: jsPDF,
+  fontsReady: boolean,
+  token: InlineRunToken,
+  maxWidthMm: number
+): InlineRunToken[] {
+  applyPdfFontStyle(pdf, fontsReady, token);
+  if (pdf.getTextWidth(token.text) <= maxWidthMm) {
+    return [token];
+  }
+  const chunks: InlineRunToken[] = [];
+  let current = '';
+  for (const ch of token.text) {
+    const next = current + ch;
+    if (current && pdf.getTextWidth(next) > maxWidthMm) {
+      chunks.push({ ...token, text: current });
+      current = ch;
+    } else {
+      current = next;
+    }
+  }
+  if (current) {
+    chunks.push({ ...token, text: current });
+  }
+  return chunks;
+}
+
+function wrapInlineNodes(
+  pdf: jsPDF,
+  fontsReady: boolean,
+  inlines: InlineNode[],
+  maxWidthMm: number,
+  fontSizePt: number,
+  lineHeightMultiplier: number,
+  baseStyle: { bold?: boolean; italic?: boolean } = {}
+): WrappedRunLine[] {
+  const rawTokens = flattenInlinesToTokens(inlines, {
+    bold: Boolean(baseStyle.bold),
+    italic: Boolean(baseStyle.italic),
+    mono: false,
+    strike: false,
+    link: false,
+  });
+
+  const lineHeightMm = ptToMm(fontSizePt) * lineHeightMultiplier;
+  pdf.setFontSize(fontSizePt);
+
+  const lines: WrappedRunLine[] = [];
+  let currentTokens: InlineRunToken[] = [];
+  let currentWidth = 0;
+
+  const pushCurrentLine = () => {
+    while (currentTokens.length > 0 && currentTokens[currentTokens.length - 1].isWhitespace) {
+      currentTokens.pop();
+    }
+    lines.push({ tokens: currentTokens, height: lineHeightMm });
+    currentTokens = [];
+    currentWidth = 0;
+  };
+
+  for (const rawToken of rawTokens) {
+    if (rawToken.isBreak) {
+      pushCurrentLine();
+      continue;
+    }
+
+    if (rawToken.isWhitespace && currentTokens.length === 0) {
+      continue;
+    }
+
+    const pieces = rawToken.isWhitespace
+      ? [rawToken]
+      : splitWordToFit(pdf, fontsReady, rawToken, Math.max(12, maxWidthMm));
+
+    for (const token of pieces) {
+      applyPdfFontStyle(pdf, fontsReady, token);
+      const tokenWidth = pdf.getTextWidth(token.text) + (token.mono && !token.isWhitespace ? 1.2 : 0);
+
+      if (currentTokens.length > 0 && currentWidth + tokenWidth > maxWidthMm && !token.isWhitespace) {
+        pushCurrentLine();
+      }
+      if (token.isWhitespace && currentTokens.length === 0) {
+        continue;
+      }
+
+      currentTokens.push(token);
+      currentWidth += tokenWidth;
+    }
+  }
+
+  if (currentTokens.length > 0 || lines.length === 0) {
+    pushCurrentLine();
+  }
+
+  return lines;
+}
+
+function drawWrappedLines(
+  pdf: jsPDF,
+  fontsReady: boolean,
+  lines: WrappedRunLine[],
+  x: number,
+  y: number,
+  fontSizePt: number,
+  color: ColorRgb
+): number {
+  pdf.setFontSize(fontSizePt);
+  let cursorY = y;
+
+  for (const line of lines) {
+    let cursorX = x;
+    for (const token of line.tokens) {
+      applyPdfFontStyle(pdf, fontsReady, token);
+      const textWidth = pdf.getTextWidth(token.text);
+
+      if (token.mono && !token.isWhitespace) {
+        setFillColor(pdf, COLORS.codeBg);
+        pdf.rect(cursorX, cursorY - ptToMm(fontSizePt) * 0.85, textWidth + 1.2, ptToMm(fontSizePt) * 1.05, 'F');
+        setTextColor(pdf, COLORS.accent);
+        pdf.text(token.text, cursorX + 0.6, cursorY);
+        cursorX += textWidth + 1.2;
+      } else {
+        setTextColor(pdf, token.link ? COLORS.link : color);
+        pdf.text(token.text, cursorX, cursorY);
+        if (token.link && !token.isWhitespace) {
+          setDrawColor(pdf, COLORS.link);
+          pdf.setLineWidth(0.2);
+          pdf.line(cursorX, cursorY + 0.6, cursorX + textWidth, cursorY + 0.6);
+        }
+        if (token.strike && !token.isWhitespace) {
+          setDrawColor(pdf, color);
+          pdf.setLineWidth(0.25);
+          const strikeY = cursorY - ptToMm(fontSizePt) * 0.32;
+          pdf.line(cursorX, strikeY, cursorX + textWidth, strikeY);
+        }
+        cursorX += textWidth;
+      }
+    }
+    cursorY += line.height;
+  }
+
+  return cursorY;
+}
+
+function base64ToUint8Array(base64: string): Uint8Array {
+  const clean = base64.replace(/\s+/g, '');
+  const bin = atob(clean);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function readImageDimensionsFromBytes(bytes: Uint8Array): { width: number; height: number; format: 'PNG' | 'JPEG' } | null {
+  // PNG signature: 89 50 4E 47
+  if (bytes.length >= 24 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    const width = (bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19];
+    const height = (bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23];
+    if (width > 0 && height > 0) {
+      return { width: width >>> 0, height: height >>> 0, format: 'PNG' };
+    }
+  }
+  // JPEG signature: FF D8
+  if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let offset = 2;
+    while (offset + 9 < bytes.length) {
+      if (bytes[offset] !== 0xff) {
+        offset++;
+        continue;
+      }
+      const marker = bytes[offset + 1];
+      if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+        const height = (bytes[offset + 5] << 8) | bytes[offset + 6];
+        const width = (bytes[offset + 7] << 8) | bytes[offset + 8];
+        if (width > 0 && height > 0) {
+          return { width, height, format: 'JPEG' };
+        }
+        break;
+      }
+      if (marker === 0xd9 || marker === 0xda) break;
+      const segLen = (bytes[offset + 2] << 8) | bytes[offset + 3];
+      if (segLen < 2) break;
+      offset += 2 + segLen;
+    }
+    return { width: 4, height: 3, format: 'JPEG' };
+  }
+  return null;
+}
+
+function decodeDataUrlImage(dataUrl: string): { dataUrl: string; format: 'PNG' | 'JPEG'; width: number; height: number } | null {
+  const safe = sanitizeImageUrl(dataUrl);
+  if (!safe.safe) return null;
+  const match = safe.url.match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (!match) return null;
+  try {
+    const bytes = base64ToUint8Array(match[2]);
+    const dims = readImageDimensionsFromBytes(bytes);
+    if (!dims) {
+      return {
+        dataUrl: safe.url,
+        format: match[1].toLowerCase() === 'png' ? 'PNG' : 'JPEG',
+        width: 4,
+        height: 3,
+      };
+    }
+    return {
+      dataUrl: safe.url,
+      format: dims.format,
+      width: dims.width,
+      height: dims.height,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function generateProductPdf({
+  product,
+  brandName,
+  niche,
+  watermark = '',
+}: PdfExportOptions): Promise<PdfBuildResult> {
+  await ensurePdfFontsLoaded();
+
+  const profile: ProductLayoutProfile = getProductLayoutProfile(product.type);
+  const docModel = parseDocument(product.content, {
+    fallbackTitle: product.title,
+    productType: product.type,
+  });
+
+  const pdf = new jsPDF({
+    orientation: profile.defaultOrientation,
+    unit: 'mm',
+    format: 'a4',
+    compress: true,
+  });
+  const fontsReady = registerPdfFonts(pdf);
+
+  const displayTitle = sanitizeTextForPdf(product.title || docModel.title || 'Produk Digital');
+  const displayBrand = sanitizeTextForPdf((brandName || '').trim());
+  const displayNiche = sanitizeTextForPdf((niche || '').trim());
+  const userWatermark = sanitizeTextForPdf((watermark || '').trim());
+
+  pdf.setProperties({
+    title: displayTitle,
+    subject: displayNiche || profile.label,
+    author: displayBrand || undefined,
+  });
+
+  const margin = profile.marginMm;
+  const footerReserveMm = 14;
+  const headerTopMm = 12;
+  const contentTopMm = margin + 4;
+
+  const getPageMetrics = () => {
+    const pageWidth = pdf.internal.pageSize.getWidth();
+    const pageHeight = pdf.internal.pageSize.getHeight();
+    return {
+      pageWidth,
+      pageHeight,
+      usableWidth: pageWidth - margin * 2,
+      bottomLimit: pageHeight - margin - footerReserveMm + 4,
+    };
+  };
+
+  let coverPageNumber: number | null = null;
+  let tocPageNumber: number | null = null;
+  const recordedToc: RenderedTocItem[] = [];
+
+  const decodedCover = product.coverImage ? decodeDataUrlImage(product.coverImage) : null;
+  const shouldDrawDedicatedCover =
+    profile.hasDedicatedCover ||
+    (profile.includeCoverOnlyWhenImagePresent && Boolean(decodedCover));
+
+  const drawRunningHeader = () => {
+    const { pageWidth } = getPageMetrics();
+    applyPdfFontStyle(pdf, fontsReady, {});
+    pdf.setFontSize(8);
+    setTextColor(pdf, COLORS.subtle);
+    const headerLeft = displayBrand ? `${displayBrand} · ${profile.label}` : profile.label;
+    pdf.text(headerLeft, margin, headerTopMm);
+    const shortTitle =
+      displayTitle.length > 52 ? `${displayTitle.slice(0, 49)}...` : displayTitle;
+    pdf.text(shortTitle, pageWidth - margin, headerTopMm, { align: 'right' });
+    setDrawColor(pdf, COLORS.border);
+    pdf.setLineWidth(0.25);
+    pdf.line(margin, headerTopMm + 2.5, pageWidth - margin, headerTopMm + 2.5);
+  };
+
+  let currentPageOrientation: 'portrait' | 'landscape' = profile.defaultOrientation;
+  let y = contentTopMm;
+  let pageHasBodyContent = false;
+
+  const startNewPage = (orientation: 'portrait' | 'landscape' = 'portrait') => {
+    pdf.addPage('a4', orientation);
+    currentPageOrientation = orientation;
+    drawRunningHeader();
+    y = contentTopMm;
+    pageHasBodyContent = false;
+  };
+
+  const ensureSpace = (neededMm: number) => {
+    const { bottomLimit } = getPageMetrics();
+    if (y + neededMm > bottomLimit && pageHasBodyContent) {
+      startNewPage(currentPageOrientation);
+    }
+  };
+
+  // 1. Dedicated Cover (only when appropriate for ProductType or explicit coverImage)
+  if (shouldDrawDedicatedCover) {
+    coverPageNumber = 1;
+    const { pageWidth, pageHeight } = getPageMetrics();
+
+    if (decodedCover) {
+      // Cream editorial cover with proportional centered cover graphic (no image stretching!)
+      setFillColor(pdf, COLORS.surface);
+      pdf.rect(0, 0, pageWidth, pageHeight, 'F');
+
+      const maxImgW = pageWidth - margin * 2;
+      const maxImgH = pageHeight * 0.56;
+      const aspect = decodedCover.width / decodedCover.height;
+      let drawW = maxImgW;
+      let drawH = drawW / aspect;
+      if (drawH > maxImgH) {
+        drawH = maxImgH;
+        drawW = drawH * aspect;
+      }
+      const imgX = (pageWidth - drawW) / 2;
+      const imgY = 26;
+
+      try {
+        pdf.addImage(decodedCover.dataUrl, decodedCover.format, imgX, imgY, drawW, drawH, undefined, 'FAST');
+      } catch {
+        // Ignore broken image gracefully
+      }
+
+      const titleAreaY = imgY + drawH + 16;
+      setFillColor(pdf, COLORS.accent);
+      pdf.rect(margin, titleAreaY - 5, 24, 1.2, 'F');
+
+      applyPdfFontStyle(pdf, fontsReady, { bold: true });
+      pdf.setFontSize(22);
+      setTextColor(pdf, COLORS.ink);
+      const titleLines = pdf.splitTextToSize(displayTitle, pageWidth - margin * 2);
+      pdf.text(titleLines, margin, titleAreaY + 4);
+
+      const afterTitleY = titleAreaY + 4 + titleLines.length * 9.5;
+      if (displayNiche) {
+        applyPdfFontStyle(pdf, fontsReady, {});
+        pdf.setFontSize(11);
+        setTextColor(pdf, COLORS.muted);
+        const nicheLines = pdf.splitTextToSize(displayNiche, pageWidth - margin * 2);
+        pdf.text(nicheLines, margin, afterTitleY + 2);
+      }
+
+      if (displayBrand) {
+        applyPdfFontStyle(pdf, fontsReady, { bold: true });
+        pdf.setFontSize(10);
+        setTextColor(pdf, COLORS.accent);
+        pdf.text(displayBrand.toUpperCase(), margin, pageHeight - 22);
+      }
+    } else {
+      // Typographic editorial cover without fake ALCO footer
+      setFillColor(pdf, COLORS.surface);
+      pdf.rect(0, 0, pageWidth, pageHeight, 'F');
+
+      setFillColor(pdf, COLORS.accent);
+      pdf.rect(margin, margin, 4, pageHeight - margin * 2, 'F');
+
+      const textX = margin + 12;
+      const textMaxW = pageWidth - textX - margin;
+
+      applyPdfFontStyle(pdf, fontsReady, { bold: true });
+      pdf.setFontSize(10);
+      setTextColor(pdf, COLORS.accent);
+      pdf.text(profile.label.toUpperCase(), textX, margin + 20);
+
+      applyPdfFontStyle(pdf, fontsReady, { bold: true });
+      pdf.setFontSize(26);
+      setTextColor(pdf, COLORS.ink);
+      const titleLines = pdf.splitTextToSize(displayTitle, textMaxW);
+      pdf.text(titleLines, textX, margin + 40);
+
+      const belowTitleY = margin + 40 + titleLines.length * 11;
+      if (displayNiche) {
+        applyPdfFontStyle(pdf, fontsReady, {});
+        pdf.setFontSize(12);
+        setTextColor(pdf, COLORS.muted);
+        const nicheLines = pdf.splitTextToSize(displayNiche, textMaxW);
+        pdf.text(nicheLines, textX, belowTitleY + 6);
+      }
+
+      if (displayBrand) {
+        applyPdfFontStyle(pdf, fontsReady, { bold: true });
+        pdf.setFontSize(11);
+        setTextColor(pdf, COLORS.ink);
+        pdf.text(displayBrand, textX, pageHeight - margin - 14);
+      }
+    }
+
+    // Reserve TOC page if applicable
+    const h2Count = docModel.blocks.filter((b) => b.type === 'heading' && b.depth === 2).length;
+    if (profile.hasTableOfContents && h2Count >= 2) {
+      pdf.addPage('a4', 'portrait');
+      tocPageNumber = pdf.getCurrentPageInfo().pageNumber;
+      drawRunningHeader();
+    }
+
+    startNewPage('portrait');
+  } else {
+    // Compact editorial title header right on Page 1
+    drawRunningHeader();
+    const { usableWidth } = getPageMetrics();
+
+    applyPdfFontStyle(pdf, fontsReady, { bold: true });
+    pdf.setFontSize(8.5);
+    setTextColor(pdf, COLORS.accent);
+    const metaBadge = displayBrand
+      ? `${profile.label.toUpperCase()} · ${displayBrand.toUpperCase()}`
+      : profile.label.toUpperCase();
+    pdf.text(metaBadge, margin, y + 2);
+    y += 7;
+
+    applyPdfFontStyle(pdf, fontsReady, { bold: true });
+    pdf.setFontSize(18);
+    setTextColor(pdf, COLORS.ink);
+    const headerTitleLines = pdf.splitTextToSize(displayTitle, usableWidth);
+    pdf.text(headerTitleLines, margin, y);
+    y += headerTitleLines.length * 7.5 + 2;
+
+    if (displayNiche && (product.type === 'sop' || product.type === 'lead-magnet')) {
+      applyPdfFontStyle(pdf, fontsReady, {});
+      pdf.setFontSize(9.5);
+      setTextColor(pdf, COLORS.muted);
+      const nicheLines = pdf.splitTextToSize(displayNiche, usableWidth);
+      pdf.text(nicheLines, margin, y);
+      y += nicheLines.length * 4.5 + 2;
+    }
+
+    setDrawColor(pdf, COLORS.accent);
+    pdf.setLineWidth(0.7);
+    pdf.line(margin, y, margin + 28, y);
+    setDrawColor(pdf, COLORS.border);
+    pdf.setLineWidth(0.25);
+    pdf.line(margin + 28, y, margin + usableWidth, y);
+    y += 7;
+    pageHasBodyContent = true;
+  }
+
+  // Helper to estimate height of a block's top slice (for heading keep-with-next)
+  const estimateFollowHeight = (nextBlock: DocumentBlock | undefined): number => {
+    if (!nextBlock) return 0;
+    if (nextBlock.type === 'heading') return 14;
+    if (nextBlock.type === 'table') return 24;
+    if (nextBlock.type === 'code') return 22;
+    return 13;
+  };
+
+  // Helper to render lists recursively
+  const renderListBlock = (
+    items: ListItemNode[],
+    ordered: boolean,
+    startNumber: number,
+    nestingLevel: number
+  ) => {
+    const indentMm = nestingLevel * 6;
+    const markerWidthMm = ordered ? 7.5 : 6;
+
+    for (let idx = 0; idx < items.length; idx++) {
+      const item = items[idx];
+      const { usableWidth, bottomLimit } = getPageMetrics();
+      const textX = margin + indentMm + markerWidthMm;
+      const textWidth = Math.max(40, usableWidth - indentMm - markerWidthMm);
+
+      // Measure first paragraph for orphan/split prevention
+      const firstChild = item.children[0];
+      let firstPreviewHeight = 7;
+      if (firstChild?.type === 'paragraph') {
+        const previewLines = wrapInlineNodes(
+          pdf,
+          fontsReady,
+          firstChild.inlines,
+          textWidth,
+          profile.bodyFontSizePt,
+          profile.lineHeightMultiplier
+        );
+        firstPreviewHeight = Math.min(2, previewLines.length) * ptToMm(profile.bodyFontSizePt) * profile.lineHeightMultiplier;
+      }
+
+      if (y + firstPreviewHeight > bottomLimit && pageHasBodyContent) {
+        startNewPage(currentPageOrientation);
+      }
+
+      const markerX = margin + indentMm;
+      const baselineY = y;
+
+      if (item.checked !== null) {
+        // Draw crisp vector checkbox for printing
+        const boxSize = 3.5;
+        const boxY = baselineY - boxSize + 0.5;
+        setDrawColor(pdf, COLORS.ink);
+        pdf.setLineWidth(0.35);
+        setFillColor(pdf, item.checked ? COLORS.accent : COLORS.white);
+        pdf.rect(markerX, boxY, boxSize, boxSize, item.checked ? 'FD' : 'S');
+        if (item.checked) {
+          setDrawColor(pdf, COLORS.white);
+          pdf.setLineWidth(0.45);
+          pdf.line(markerX + 0.7, boxY + 1.8, markerX + 1.45, boxY + 2.65);
+          pdf.line(markerX + 1.45, boxY + 2.65, markerX + 2.85, boxY + 0.85);
+        }
+      } else {
+        applyPdfFontStyle(pdf, fontsReady, { bold: ordered });
+        pdf.setFontSize(profile.bodyFontSizePt);
+        setTextColor(pdf, COLORS.accent);
+        const marker = ordered
+          ? `${startNumber + idx}.`
+          : nestingLevel === 0
+          ? '•'
+          : nestingLevel === 1
+          ? '◦'
+          : '▪';
+        pdf.text(marker, markerX + (ordered ? 0 : 1.2), baselineY);
+      }
+
+      // Render children inside list item at indented X
+      for (let cIdx = 0; cIdx < item.children.length; cIdx++) {
+        const child = item.children[cIdx];
+        if (child.type === 'paragraph') {
+          const lines = wrapInlineNodes(
+            pdf,
+            fontsReady,
+            child.inlines,
+            textWidth,
+            profile.bodyFontSizePt,
+            profile.lineHeightMultiplier
+          );
+          for (const line of lines) {
+            const { bottomLimit: currBottom } = getPageMetrics();
+            if (y + line.height > currBottom && pageHasBodyContent) {
+              startNewPage(currentPageOrientation);
+            }
+            y = drawWrappedLines(
+              pdf,
+              fontsReady,
+              [line],
+              textX,
+              y,
+              profile.bodyFontSizePt,
+              COLORS.ink
+            );
+            pageHasBodyContent = true;
+          }
+          y += 1.2;
+        } else if (child.type === 'list') {
+          y += 0.8;
+          renderListBlock(child.items, child.ordered, child.start, nestingLevel + 1);
+        } else if (child.type === 'answer_space') {
+          renderAnswerSpace(child.label, child.lines, textX, textWidth);
+        } else {
+          renderSingleBlock(child, undefined, false);
+        }
+      }
+
+      y += profile.inkLightChecklist ? 1.2 : 1.8;
+    }
+  };
+
+  const renderAnswerSpace = (
+    label: string | undefined,
+    lineCount: number,
+    startX = margin,
+    boxWidth?: number
+  ) => {
+    const { usableWidth, bottomLimit } = getPageMetrics();
+    const width = boxWidth ?? usableWidth;
+    const clampedLines = Math.min(10, Math.max(1, lineCount));
+    const lineGapMm = 7.5;
+    const labelHeight = label ? 6.5 : 0;
+    const totalHeight = labelHeight + clampedLines * lineGapMm + 4;
+
+    if (profile.avoidSplitShortExerciseBlocks && totalHeight < 75 && y + totalHeight > bottomLimit && pageHasBodyContent) {
+      startNewPage(currentPageOrientation);
+    }
+
+    if (label) {
+      ensureSpace(12);
+      applyPdfFontStyle(pdf, fontsReady, { bold: true });
+      pdf.setFontSize(9.5);
+      setTextColor(pdf, COLORS.ink);
+      const labelLines = pdf.splitTextToSize(sanitizeTextForPdf(label), width);
+      pdf.text(labelLines, startX, y);
+      y += labelLines.length * 4.5 + 2;
+      pageHasBodyContent = true;
+    }
+
+    for (let i = 0; i < clampedLines; i++) {
+      const { bottomLimit: currBottom } = getPageMetrics();
+      if (y + lineGapMm > currBottom && pageHasBodyContent) {
+        startNewPage(currentPageOrientation);
+      }
+      y += lineGapMm - 1.5;
+      setDrawColor(pdf, COLORS.border);
+      pdf.setLineWidth(0.3);
+      pdf.line(startX, y, startX + width, y);
+      y += 1.5;
+      pageHasBodyContent = true;
+    }
+    y += 2.5;
+  };
+
+  const renderCodeBlock = (block: Extract<DocumentBlock, { type: 'code' }>) => {
+    const { usableWidth, bottomLimit } = getPageMetrics();
+    const codeFontPt = 9;
+    const lineHeight = 4.3;
+    const padX = 4;
+    const maxCodeTextWidth = usableWidth - padX * 2;
+
+    if (block.isPromptBlock || profile.highlightPromptBlocks) {
+      ensureSpace(18);
+      setFillColor(pdf, COLORS.accentSoft);
+      setDrawColor(pdf, COLORS.border);
+      pdf.setLineWidth(0.25);
+      const headerHeight = 7;
+      pdf.rect(margin, y - 4, usableWidth, headerHeight, 'FD');
+
+      applyPdfFontStyle(pdf, fontsReady, { bold: true });
+      pdf.setFontSize(8.5);
+      setTextColor(pdf, COLORS.accent);
+      const headerTitle = sanitizeTextForPdf(block.promptTitle || 'Prompt Siap Salin');
+      pdf.text(headerTitle, margin + 3, y + 0.5);
+
+      if (block.variables && block.variables.length > 0) {
+        applyPdfFontStyle(pdf, fontsReady, { mono: true });
+        pdf.setFontSize(7.5);
+        setTextColor(pdf, COLORS.muted);
+        const varsLabel = `Variabel: ${block.variables.join(' ')}`;
+        const maxVars = sanitizeTextForPdf(varsLabel).slice(0, 65);
+        pdf.text(maxVars, margin + usableWidth - 3, y + 0.5, { align: 'right' });
+      }
+      y += headerHeight + 1;
+      pageHasBodyContent = true;
+    }
+
+    applyPdfFontStyle(pdf, fontsReady, { mono: true });
+    pdf.setFontSize(codeFontPt);
+
+    const rawLines = sanitizeTextForPdf(block.value).split('\n');
+    const wrappedCodeLines: string[] = [];
+    for (const rawLine of rawLines) {
+      if (rawLine === '') {
+        wrappedCodeLines.push('');
+        continue;
+      }
+      const split = pdf.splitTextToSize(rawLine, maxCodeTextWidth);
+      wrappedCodeLines.push(...split);
+    }
+
+    // Stream lines cleanly across pages inside light-gray background segments
+    let idx = 0;
+    while (idx < wrappedCodeLines.length) {
+      const { bottomLimit: currBottom } = getPageMetrics();
+      const availableHeight = currBottom - y;
+      const linesFit = Math.floor((availableHeight - 5) / lineHeight);
+      if (linesFit < 2 && pageHasBodyContent) {
+        startNewPage(currentPageOrientation);
+        continue;
+      }
+      const sliceCount = Math.max(1, Math.min(wrappedCodeLines.length - idx, Math.max(1, linesFit)));
+      const chunk = wrappedCodeLines.slice(idx, idx + sliceCount);
+      const boxHeight = chunk.length * lineHeight + 5;
+
+      setFillColor(pdf, COLORS.codeBg);
+      setDrawColor(pdf, COLORS.border);
+      pdf.setLineWidth(0.25);
+      pdf.rect(margin, y - 3.5, usableWidth, boxHeight, 'FD');
+
+      applyPdfFontStyle(pdf, fontsReady, { mono: true });
+      pdf.setFontSize(codeFontPt);
+      setTextColor(pdf, COLORS.ink);
+
+      let innerY = y + 0.5;
+      for (const line of chunk) {
+        if (line) {
+          pdf.text(line, margin + padX, innerY);
+        }
+        innerY += lineHeight;
+      }
+
+      y += boxHeight + 1.5;
+      pageHasBodyContent = true;
+      idx += sliceCount;
+
+      if (idx < wrappedCodeLines.length) {
+        startNewPage(currentPageOrientation);
+      }
+    }
+    y += 2;
+  };
+
+  let skippedFirstMatchingH1 = false;
+  let chapterHeadingSeenCount = 0;
+
+  const renderSingleBlock = (
+    block: DocumentBlock,
+    nextBlock: DocumentBlock | undefined,
+    isTopLevel = true
+  ) => {
+    const { usableWidth, bottomLimit } = getPageMetrics();
+
+    switch (block.type) {
+      case 'heading': {
+        const cleanHeading = sanitizeTextForPdf(block.plainText);
+        // Avoid repeating document H1 right below the compact Page 1 header
+        if (
+          !shouldDrawDedicatedCover &&
+          !skippedFirstMatchingH1 &&
+          block.depth === 1 &&
+          cleanHeading.toLowerCase() === displayTitle.toLowerCase()
+        ) {
+          skippedFirstMatchingH1 = true;
+          return;
+        }
+
+        // Major section break for multi-chapter ebooks / mini-courses
+        if (
+          isTopLevel &&
+          profile.pageBreakBeforeMajorSections &&
+          block.depth === 2
+        ) {
+          chapterHeadingSeenCount++;
+          if (chapterHeadingSeenCount > 1 && pageHasBodyContent) {
+            startNewPage('portrait');
+          }
+        }
+
+        const fontSizeByDepth: Record<number, number> = {
+          1: 17,
+          2: 14,
+          3: 11.5,
+          4: 10.5,
+          5: 10,
+          6: 9.5,
+        };
+        const fontSizePt = fontSizeByDepth[block.depth] || 11;
+        const lines = wrapInlineNodes(
+          pdf,
+          fontsReady,
+          block.inlines,
+          usableWidth,
+          fontSizePt,
+          1.35,
+          { bold: true }
+        );
+        const headingHeight = lines.reduce((acc, l) => acc + l.height, 0);
+        const minFollowMm = estimateFollowHeight(nextBlock);
+
+        // Orphan heading prevention
+        if (y + headingHeight + minFollowMm > bottomLimit && pageHasBodyContent) {
+          startNewPage(currentPageOrientation);
+        }
+
+        if (y > contentTopMm + 1) {
+          y += block.depth <= 2 ? 4 : 2.5;
+        }
+
+        if (isTopLevel && (block.depth === 2 || block.depth === 3)) {
+          recordedToc.push({
+            text: cleanHeading,
+            depth: block.depth,
+            pageNumber: pdf.getCurrentPageInfo().pageNumber,
+          });
+        }
+
+        const headingColor = block.depth === 3 ? COLORS.accent : COLORS.ink;
+        y = drawWrappedLines(pdf, fontsReady, lines, margin, y, fontSizePt, headingColor);
+
+        if (block.depth <= 2) {
+          setDrawColor(pdf, block.depth === 1 ? COLORS.accent : COLORS.border);
+          pdf.setLineWidth(block.depth === 1 ? 0.5 : 0.25);
+          pdf.line(margin, y - 1.5, margin + usableWidth, y - 1.5);
+          y += 2.5;
+        } else {
+          y += 1;
+        }
+        pageHasBodyContent = true;
+        break;
+      }
+
+      case 'paragraph': {
+        const lines = wrapInlineNodes(
+          pdf,
+          fontsReady,
+          block.inlines,
+          usableWidth,
+          profile.bodyFontSizePt,
+          profile.lineHeightMultiplier
+        );
+        for (const line of lines) {
+          const { bottomLimit: currBottom } = getPageMetrics();
+          if (y + line.height > currBottom && pageHasBodyContent) {
+            startNewPage(currentPageOrientation);
+          }
+          y = drawWrappedLines(
+            pdf,
+            fontsReady,
+            [line],
+            margin,
+            y,
+            profile.bodyFontSizePt,
+            COLORS.ink
+          );
+          pageHasBodyContent = true;
+        }
+        y += 2.2;
+        break;
+      }
+
+      case 'list': {
+        renderListBlock(block.items, block.ordered, block.start, 0);
+        y += 1.8;
+        break;
+      }
+
+      case 'table': {
+        const colCount = block.headers.length;
+        const shouldUseLandscape =
+          isTopLevel &&
+          profile.allowAutoLandscapeTables &&
+          colCount >= 6 &&
+          currentPageOrientation !== 'landscape';
+
+        const prevOrientation = currentPageOrientation;
+        if (shouldUseLandscape) {
+          if (!pageHasBodyContent && pdf.getNumberOfPages() > 1) {
+            pdf.deletePage(pdf.getNumberOfPages());
+          }
+          startNewPage('landscape');
+        }
+
+        const headRow = block.headers.map((cell) => sanitizeTextForPdf(inlinesToPlainText(cell).trim()));
+        const bodyRows = block.rows.map((row) =>
+          row.map((cell) => sanitizeTextForPdf(inlinesToPlainText(cell).trim()))
+        );
+
+        const isBlankTable = bodyRows.some((r) => r.every((cell) => cell === '' || /^[0-9]+$/.test(cell)));
+
+        ensureSpace(24);
+        const activeMetrics = getPageMetrics();
+
+        const columnStyles: Record<number, { halign?: 'left' | 'center' | 'right' }> = {};
+        block.align.forEach((align, idx) => {
+          if (align) {
+            columnStyles[idx] = { halign: align };
+          }
+        });
+
+        autoTable(pdf, {
+          head: [headRow],
+          body: bodyRows,
+          startY: y,
+          margin: {
+            top: contentTopMm,
+            right: margin,
+            bottom: margin + footerReserveMm - 2,
+            left: margin,
+          },
+          tableWidth: activeMetrics.usableWidth,
+          theme: 'grid',
+          showHead: profile.repeatTableHeaders ? 'everyPage' : 'firstPage',
+          rowPageBreak: 'auto',
+          styles: {
+            font: fontsReady ? 'DejaVuSans' : 'helvetica',
+            fontSize: colCount >= 6 ? 8.5 : 9.2,
+            textColor: [COLORS.ink.r, COLORS.ink.g, COLORS.ink.b],
+            lineColor: [COLORS.border.r, COLORS.border.g, COLORS.border.b],
+            lineWidth: 0.25,
+            cellPadding: { top: 2.2, right: 2.5, bottom: 2.2, left: 2.5 },
+            minCellHeight: isBlankTable ? 8.5 : 6.5,
+            overflow: 'linebreak',
+            valign: 'top',
+          },
+          headStyles: {
+            font: fontsReady ? 'DejaVuSans' : 'helvetica',
+            fontStyle: 'bold',
+            fillColor: [COLORS.surface.r, COLORS.surface.g, COLORS.surface.b],
+            textColor: [COLORS.ink.r, COLORS.ink.g, COLORS.ink.b],
+            lineColor: [COLORS.border.r, COLORS.border.g, COLORS.border.b],
+            lineWidth: 0.3,
+          },
+          alternateRowStyles: profile.inkLightChecklist
+            ? { fillColor: [252, 251, 249] }
+            : { fillColor: [250, 248, 244] },
+          columnStyles,
+          didDrawPage: () => {
+            drawRunningHeader();
+          },
+        });
+
+        const finalY = (pdf as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY;
+        y = (typeof finalY === 'number' ? finalY : y + 20) + 5;
+        pageHasBodyContent = true;
+
+        if (shouldUseLandscape && nextBlock && prevOrientation === 'portrait') {
+          startNewPage('portrait');
+        }
+        break;
+      }
+
+      case 'blockquote': {
+        ensureSpace(14);
+        const quoteX = margin + 4.5;
+        const quoteWidth = usableWidth - 6;
+        const startY = y;
+        const startPage = pdf.getCurrentPageInfo().pageNumber;
+
+        for (const child of block.children) {
+          if (child.type === 'paragraph') {
+            const lines = wrapInlineNodes(
+              pdf,
+              fontsReady,
+              child.inlines,
+              quoteWidth,
+              profile.bodyFontSizePt - 0.5,
+              profile.lineHeightMultiplier,
+              { italic: true }
+            );
+            for (const line of lines) {
+              const { bottomLimit: currBottom } = getPageMetrics();
+              if (y + line.height > currBottom && pageHasBodyContent) {
+                // Finish bar on previous page before breaking
+                setDrawColor(pdf, COLORS.accent);
+                pdf.setLineWidth(1.1);
+                pdf.line(margin + 1, startY - 3, margin + 1, y - 1);
+                startNewPage(currentPageOrientation);
+              }
+              y = drawWrappedLines(
+                pdf,
+                fontsReady,
+                [line],
+                quoteX,
+                y,
+                profile.bodyFontSizePt - 0.5,
+                COLORS.muted
+              );
+              pageHasBodyContent = true;
+            }
+            y += 1.5;
+          } else {
+            renderSingleBlock(child, undefined, false);
+          }
+        }
+
+        if (pdf.getCurrentPageInfo().pageNumber === startPage) {
+          setDrawColor(pdf, COLORS.accent);
+          pdf.setLineWidth(1.1);
+          pdf.line(margin + 1, startY - 3, margin + 1, Math.max(startY, y - 2));
+        }
+        y += 2;
+        break;
+      }
+
+      case 'code': {
+        renderCodeBlock(block);
+        break;
+      }
+
+      case 'answer_space': {
+        renderAnswerSpace(block.label, block.lines);
+        break;
+      }
+
+      case 'image': {
+        const decoded = block.safe ? decodeDataUrlImage(block.url) : null;
+        if (!decoded) {
+          ensureSpace(10);
+          applyPdfFontStyle(pdf, fontsReady, { italic: true });
+          pdf.setFontSize(9);
+          setTextColor(pdf, COLORS.muted);
+          pdf.text(`[Ilustrasi: ${sanitizeTextForPdf(block.alt || 'Gambar')}]`, margin, y);
+          y += 7;
+          pageHasBodyContent = true;
+          break;
+        }
+
+        const aspect = decoded.width / decoded.height;
+        const maxW = Math.min(usableWidth, 145);
+        const maxH = 95;
+        let drawW = maxW;
+        let drawH = drawW / aspect;
+        if (drawH > maxH) {
+          drawH = maxH;
+          drawW = drawH * aspect;
+        }
+
+        ensureSpace(drawH + 10);
+        const imgX = margin + (usableWidth - drawW) / 2;
+        try {
+          pdf.addImage(decoded.dataUrl, decoded.format, imgX, y, drawW, drawH, undefined, 'FAST');
+          y += drawH + 4;
+          if (block.title || block.alt) {
+            applyPdfFontStyle(pdf, fontsReady, { italic: true });
+            pdf.setFontSize(8.5);
+            setTextColor(pdf, COLORS.muted);
+            pdf.text(sanitizeTextForPdf(block.title || block.alt), margin + usableWidth / 2, y, {
+              align: 'center',
+            });
+            y += 5;
+          }
+          pageHasBodyContent = true;
+        } catch {
+          applyPdfFontStyle(pdf, fontsReady, { italic: true });
+          pdf.setFontSize(9);
+          setTextColor(pdf, COLORS.muted);
+          pdf.text(`[Ilustrasi: ${sanitizeTextForPdf(block.alt || 'Gambar')}]`, margin, y);
+          y += 7;
+        }
+        break;
+      }
+
+      case 'thematicBreak': {
+        ensureSpace(8);
+        y += 2;
+        setDrawColor(pdf, COLORS.border);
+        pdf.setLineWidth(0.35);
+        pdf.line(margin, y, margin + usableWidth, y);
+        y += 5;
+        pageHasBodyContent = true;
+        break;
+      }
+    }
+  };
+
+  // Render all top-level blocks cleanly (skipping duplicate static Markdown TOC when dynamic TOC page exists)
+  let skippingStaticToc = false;
+  for (let i = 0; i < docModel.blocks.length; i++) {
+    const block = docModel.blocks[i];
+    if (tocPageNumber !== null && block.type === 'heading' && block.depth === 2) {
+      const normalizedH2 = block.plainText.trim().toLowerCase();
+      if (normalizedH2 === 'daftar isi' || normalizedH2 === 'table of contents') {
+        skippingStaticToc = true;
+        continue;
+      }
+      skippingStaticToc = false;
+    } else if (skippingStaticToc) {
+      if (block.type === 'list' || block.type === 'paragraph' || block.type === 'table') {
+        continue;
+      }
+      skippingStaticToc = false;
+    }
+
+    renderSingleBlock(block, docModel.blocks[i + 1], true);
+  }
+
+  // 2. Populate reserved Table of Contents page with verified actual page numbers
+  if (tocPageNumber !== null) {
+    pdf.setPage(tocPageNumber);
+    const { usableWidth, bottomLimit } = getPageMetrics();
+    let tocY = contentTopMm + 2;
+
+    applyPdfFontStyle(pdf, fontsReady, { bold: true });
+    pdf.setFontSize(16);
+    setTextColor(pdf, COLORS.ink);
+    pdf.text('Daftar Isi', margin, tocY);
+    tocY += 4;
+    setDrawColor(pdf, COLORS.accent);
+    pdf.setLineWidth(0.6);
+    pdf.line(margin, tocY, margin + 28, tocY);
+    tocY += 9;
+
+    const h2Entries = recordedToc.filter((entry) => entry.depth === 2);
+    const entriesToShow =
+      recordedToc.length <= 22 ? recordedToc : h2Entries.slice(0, 26);
+
+    for (const entry of entriesToShow) {
+      if (tocY > bottomLimit) break;
+      const indent = entry.depth === 3 ? 6 : 0;
+      const fontPt = entry.depth === 2 ? 10.5 : 9.2;
+      applyPdfFontStyle(pdf, fontsReady, { bold: entry.depth === 2 });
+      pdf.setFontSize(fontPt);
+      setTextColor(pdf, entry.depth === 2 ? COLORS.ink : COLORS.muted);
+
+      const pageStr = String(entry.pageNumber);
+      const maxLabelW = usableWidth - indent - 18;
+      let label = entry.text;
+      while (label.length > 5 && pdf.getTextWidth(label) > maxLabelW) {
+        label = `${label.slice(0, -4)}...`;
+      }
+
+      pdf.text(label, margin + indent, tocY);
+      const labelW = pdf.getTextWidth(label);
+      const pageNumW = pdf.getTextWidth(pageStr);
+      const dotsStart = margin + indent + labelW + 2;
+      const dotsEnd = margin + usableWidth - pageNumW - 2;
+      if (dotsEnd > dotsStart + 4) {
+        setDrawColor(pdf, COLORS.border);
+        pdf.setLineWidth(0.2);
+        for (let dotX = dotsStart; dotX < dotsEnd; dotX += 2.2) {
+          pdf.line(dotX, tocY - 0.3, dotX + 0.6, tocY - 0.3);
+        }
+      }
+
+      applyPdfFontStyle(pdf, fontsReady, { bold: entry.depth === 2 });
+      pdf.text(pageStr, margin + usableWidth, tocY, { align: 'right' });
+      tocY += entry.depth === 2 ? 6.8 : 5.5;
+    }
+  }
+
+  // 3. Final pass: Add page numbers & optional user watermark across all non-cover pages
+  const totalPages = pdf.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p++) {
+    if (coverPageNumber === p) continue;
+    pdf.setPage(p);
+    const { pageWidth, pageHeight } = getPageMetrics();
+    const footerY = pageHeight - 10;
+
+    setDrawColor(pdf, COLORS.border);
+    pdf.setLineWidth(0.2);
+    pdf.line(margin, footerY - 3.5, pageWidth - margin, footerY - 3.5);
+
+    applyPdfFontStyle(pdf, fontsReady, {});
+    pdf.setFontSize(8);
+    setTextColor(pdf, COLORS.subtle);
+
+    if (userWatermark) {
+      pdf.text(userWatermark, margin, footerY);
+    } else if (displayBrand) {
+      pdf.text(displayBrand, margin, footerY);
+    }
+
+    pdf.text(`Halaman ${p} dari ${totalPages}`, pageWidth - margin, footerY, { align: 'right' });
+  }
+
+  const arrayBuffer = pdf.output('arraybuffer');
+  const bytes = new Uint8Array(arrayBuffer);
+  const filename = sanitizeExportFilename(displayTitle, 'pdf');
+
+  return {
+    pdf,
+    bytes,
+    filename,
+    pageCount: totalPages,
+    tocEntriesCount: recordedToc.length,
+  };
+}
