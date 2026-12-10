@@ -373,6 +373,20 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
       });
       completeEbookMarkdown += `\n---\n\n`;
 
+      const intensityLabel =
+        config.toneIntensity < 30
+          ? 'Sangat kasual, mengalir, penuh metafora hangat'
+          : config.toneIntensity > 70
+          ? 'Sangat formal, akademis, menggunakan standar textbook korporasi'
+          : 'Profesional, berwibawa, mudah dipahami (Keseimbangan sempurna)';
+
+      const depthWordTarget =
+        config.depthLevel === 'Fundamental'
+          ? 'secara padat, terstruktur, dan mendalam (sekitar 900-1200 kata)'
+          : config.depthLevel === 'Masterclass'
+          ? 'secara EKSTENSIF, KOMPREHENSIF & MASTERCLASS (minimal 2000-2800 kata)'
+          : 'secara SANGAT MENDALAM (minimal 1500-2000 kata)';
+
       // Iteratively write each chapter
       for (let i = 0; i < finalChapters.length; i++) {
         const titleOfChapter = finalChapters[i];
@@ -390,13 +404,15 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
           buildingProgressMessage: `Menulis detail pembahasan mendalam untuk: Bab ${i + 1}: ${titleOfChapter}...`
         }));
 
-        const writerInstruction = `Anda adalah Penulis Best-Seller yang sistematis dan bernaung di bawah ${bi.brand_name}. 
-        Gaya penulisan: ${bi.tone_of_voice}.
+        const writerInstruction = `Anda adalah Penulis Best-Seller Dunia yang sangat detail dan bernaung di bawah ${bi.brand_name}. 
+        Gaya penulisan: ${bi.tone_of_voice || 'Direct, professional, authoritative'} (${intensityLabel}).
         Kedalaman Materi: ${config.depthLevel}.
         Bahasa: ${config.language === 'id' ? 'Bahasa Indonesia yang kaya, menarik, dan informatif' : 'Engaging, clean English'}.
-        Jangan mengarang referensi fiktif, studi kasus palsu, klaim kesehatan/finansial yang belum diverifikasi, atau CTA promosi produk lain.`;
+        Kata kunci target yang harus didistribusikan secara alami: ${config.targetKeywords.trim() || 'Tidak ada target khusus'}.
+        JANGAN gunakan kata atau frasa terlarang berikut: ${config.excludedPhrases.trim() || 'Tidak ada frasa terlarang'}.
+        Fokuskan pembahasan hanya pada judul dan brief buku ini tanpa mencampurkan isi produk atau bonus lain, jangan menyisipkan CTA penjualan maupun kelangkaan palsu, dan jangan mengarang referensi atau klaim faktual palsu.`;
 
-        const writerPrompt = `Tulis Bab ${i + 1} dengan judul "${titleOfChapter}" secara mendalam, terstruktur, dan praktis.
+        const writerPrompt = `Tulis Bab ${i + 1} dengan judul "${titleOfChapter}" ${depthWordTarget}.
         Konteks buku:
         - Tema Utama: ${titleIdea || 'Buku Edukasi Masterclass'}
         - Niche: ${bi.niche}
@@ -404,7 +420,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
         - Masalah Pembaca (Pain Points): ${bi.pain_points.join(', ')}
         - Hasil Sukses (Goals): ${bi.goals.join(', ')}
 
-        Gunakan subheading (###), penjelasan praktis, ilustrasi penerapan yang realistis (tandai sebagai ilustrasi), dan akhiri dengan langkah aksi khusus untuk Bab ${i + 1} ini.`;
+        Gunakan subheading Markdown (###) yang rapi, taktik penjelasan teoritis, analogi pemicu imajinasi, contoh atau studi kasus yang realistis (tandai sebagai ilustrasi bila bersifat simulasi), dan akhiri dengan lembar latihan kerja praktis khusus untuk Bab ${i + 1} ini. JANGAN membuat kesimpulan pendek, tuliskan Bab ini selengkap mungkin sesuai kedalaman ${config.depthLevel}.`;
 
         const chapterContent = (await generateContent(withProductionBrief(writerPrompt), writerInstruction)).trim();
         updateApiTimestamp();
