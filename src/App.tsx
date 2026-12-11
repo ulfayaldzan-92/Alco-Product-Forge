@@ -31,7 +31,7 @@ import { Project, BrandIntelligence, Product, AppState, ProductType } from './ty
 import { INITIAL_PROJECTS } from './data/initialData';
 import { Sidebar } from './components/Sidebar';
 import { desktopDatabase, makeBackup, mergeDatabase, restoreWebDatabase, type ForgeBackup } from './lib/forgeBackup';
-import type { DesktopProductOutputSaver } from './lib/desktopProductExport';
+import { executeDesktopProductSave, type DesktopProductOutputSaver } from './lib/desktopProductExport';
 import { OfferHandoffReview } from './components/OfferHandoffReview';
 import { readOfferHandoff, matchOffer, type OfferPreview } from './lib/offerHandoff';
 import { ProjectSelector } from './components/ProjectSelector';
@@ -905,69 +905,30 @@ export default function App() {
     }
     projectOutputBusy.current = true;
     try {
-      if (pendingDesktopWrites.current > 0) {
-        await pendingDesktopSavePromise.current;
-      }
-      const state = latestProductionState.current;
-      if (pendingDesktopWrites.current > 0 || state.restoringDesktop) {
-        throw new Error('Database proyek masih menyimpan perubahan. Coba kembali.');
-      }
-      const currentSnapshot = makeBackup(state.projects, state.products);
-      if (savedDesktopState.current !== JSON.stringify(currentSnapshot)) {
-        throw new Error('Database proyek belum tersimpan terverifikasi.');
-      }
-      const targetProject = currentSnapshot.projects.find(p => p.id === snapshot.projectId);
-      if (!targetProject) {
-        throw new Error('Proyek sumber ekspor tidak ditemukan di database.');
-      }
-      if (
-        snapshot.ecosystemProjectId &&
-        targetProject.ecosystemProjectId?.toLowerCase() !== snapshot.ecosystemProjectId.toLowerCase()
-      ) {
-        throw new Error('Identitas ekosistem proyek berubah selama ekspor.');
-      }
-
-      let workingBackup = currentSnapshot;
-      let workingProject = targetProject;
-      const persistProjectPatch = async (patch: Partial<Pick<Project, 'ecosystemProjectId' | 'projectOutputBinding'>>) => {
-        const next = makeBackup(
-          workingBackup.projects.map(p => p.id === snapshot.projectId ? { ...p, ...patch } : p),
-          workingBackup.products
-        );
-        const saved = await output.saveDatabase(next);
-        const expected = next.projects.find(p => p.id === snapshot.projectId);
-        const actual = saved.projects.find(p => p.id === snapshot.projectId);
-        if (!expected || JSON.stringify(actual) !== JSON.stringify(expected)) {
-          throw new Error('Metadata folder proyek gagal diverifikasi.');
-        }
-        workingBackup = saved;
-        workingProject = actual!;
-        savedDesktopState.current = JSON.stringify(saved);
-        setLastVerifiedDesktopState(savedDesktopState.current);
-        setProjects(rows => rows.map(p => p.id === snapshot.projectId ? { ...p, ...patch } : p));
-      };
-
-      if (workingProject.ecosystemProjectId === undefined && workingProject.projectOutputBinding === undefined) {
-        if (workingProject.sourceCreativeProjectId) {
-          throw new Error('HOLD: Proyek ACS legacy menunggu identitas ekosistem yang terverifikasi.');
-        }
-        await persistProjectPatch({ ecosystemProjectId: crypto.randomUUID() });
-      }
-
-      const savedFile = await output.saveProjectOutputFile({
-        projectId: snapshot.projectId,
-        category: 'Produk',
-        filename: payload.filename,
-        bytes: payload.bytes,
-        expectedEcosystemProjectId: workingProject.ecosystemProjectId,
-        expectedBinding: workingProject.projectOutputBinding,
+      return await executeDesktopProductSave({
+        snapshot,
+        payload,
+        output,
+        awaitPendingWrites: async () => {
+          if (pendingDesktopWrites.current > 0) {
+            await pendingDesktopSavePromise.current;
+          }
+          const state = latestProductionState.current;
+          return {
+            projects: state.projects,
+            products: state.products,
+            restoringDesktop: state.restoringDesktop,
+            pendingWritesCount: pendingDesktopWrites.current,
+            savedDesktopState: savedDesktopState.current,
+          };
+        },
+        onVerifiedDatabaseUpdate: (_saved, rawSerialized, actualProject) => {
+          savedDesktopState.current = rawSerialized;
+          setLastVerifiedDesktopState(rawSerialized);
+          setProjects(rows => rows.map(p => (p.id === snapshot.projectId ? actualProject : p)));
+        },
+        generateUuid: () => crypto.randomUUID(),
       });
-
-      if (savedFile.binding && savedFile.binding !== workingProject.projectOutputBinding) {
-        await persistProjectPatch({ projectOutputBinding: savedFile.binding });
-      }
-
-      return savedFile;
     } finally {
       projectOutputBusy.current = false;
     }

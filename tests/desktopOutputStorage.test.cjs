@@ -33,7 +33,9 @@ const {
 const {
   captureProjectExportSnapshot,
   deliverProductExport,
+  executeDesktopProductSave,
 } = require('../src/lib/desktopProductExport.ts');
+const { makeBackup } = require('../src/lib/forgeBackup.ts');
 
 async function createTempDocuments(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'apf-output-test-'));
@@ -51,10 +53,16 @@ test('createProjectOutputWriter saves PDF, XLSX, DOCX, TXT to project Produk fol
     resolve: resolveProjectDir,
   });
 
+  const resolved = await resolveProjectDir({
+    id: 'proj-1',
+    name: 'Brand Alpha',
+    ecosystemProjectId: '11111111-2222-4333-8444-555555555555',
+  });
   const project = {
     id: 'proj-1',
     name: 'Brand Alpha',
     ecosystemProjectId: '11111111-2222-4333-8444-555555555555',
+    projectOutputBinding: resolved.binding,
   };
 
   const samples = [
@@ -72,6 +80,7 @@ test('createProjectOutputWriter saves PDF, XLSX, DOCX, TXT to project Produk fol
       filename: sample.filename,
       bytes: sample.bytes,
       expectedEcosystemProjectId: project.ecosystemProjectId,
+      expectedBinding: project.projectOutputBinding,
     });
     assert.equal(saved.directory, expectedDir);
     assert.equal(saved.filename, sample.filename);
@@ -182,7 +191,7 @@ test('createProjectOutputWriter rejects invalid names, symlinks, non-allowlisted
   );
 });
 
-test('registerProjectOutputSave enforces IPC authorization, project lookup, and expectedEcosystemProjectId', async (t) => {
+test('registerProjectOutputSave enforces IPC authorization, project lookup, expectedEcosystemProjectId, and persisted binding', async (t) => {
   const { documents } = await createTempDocuments(t);
   const resolveProjectDir = createProjectOutput({ documents: () => documents });
   const saveFile = createProjectOutputWriter({
@@ -197,7 +206,7 @@ test('registerProjectOutputSave enforces IPC authorization, project lookup, and 
     },
   };
 
-  const projectRecord = {
+  let projectRecord = {
     id: 'ipc-proj',
     name: 'IPC Brand',
     ecosystemProjectId: '44444444-5555-4666-8777-888888888888',
@@ -225,6 +234,7 @@ test('registerProjectOutputSave enforces IPC authorization, project lookup, and 
       filename: 'test.pdf',
       bytes: new Uint8Array([1, 2, 3]),
       expectedEcosystemProjectId: projectRecord.ecosystemProjectId,
+      expectedBinding: 'IPC Brand',
     }),
     /Akses ditolak/
   );
@@ -235,9 +245,37 @@ test('registerProjectOutputSave enforces IPC authorization, project lookup, and 
       category: 'Produk',
       filename: 'test.pdf',
       bytes: new Uint8Array([1, 2, 3]),
+      expectedBinding: 'IPC Brand',
     }),
     /Identitas ekosistem proyek wajib disertakan/
   );
+
+  await assert.rejects(
+    handler({ trusted: true }, {
+      projectId: 'ipc-proj',
+      category: 'Produk',
+      filename: 'test.pdf',
+      bytes: new Uint8Array([1, 2, 3]),
+      expectedEcosystemProjectId: projectRecord.ecosystemProjectId,
+    }),
+    /Binding folder proyek wajib tersimpan/
+  );
+
+  // Rejects if database record has not persisted projectOutputBinding yet
+  await assert.rejects(
+    handler({ trusted: true }, {
+      projectId: 'ipc-proj',
+      category: 'Produk',
+      filename: 'test.pdf',
+      bytes: new Uint8Array([1, 2, 3]),
+      expectedEcosystemProjectId: projectRecord.ecosystemProjectId,
+      expectedBinding: 'IPC Brand',
+    }),
+    /Binding folder proyek belum tersimpan di database/
+  );
+
+  const resolved = await resolveProjectDir(projectRecord);
+  projectRecord = { ...projectRecord, projectOutputBinding: resolved.binding };
 
   const saved = await handler({ trusted: true }, {
     projectId: 'ipc-proj',
@@ -245,6 +283,7 @@ test('registerProjectOutputSave enforces IPC authorization, project lookup, and 
     filename: 'Panduan IPC.docx',
     bytes: new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
     expectedEcosystemProjectId: projectRecord.ecosystemProjectId,
+    expectedBinding: projectRecord.projectOutputBinding,
   });
 
   assert.equal(saved.filename, 'Panduan IPC.docx');
@@ -376,3 +415,348 @@ test('deliverProductExport handles desktop verified save, snapshot isolation, no
   assert.match(browserNotifications[1].message, /Unduhan dimulai/);
   assert.equal(/berhasil disimpan/i.test(browserNotifications[1].message), false);
 });
+
+test('executeDesktopProductSave lazily initializes standalone binding, verifies DB before file publication, and rejects unauthorized binding changes', async (t) => {
+  const { documents } = await createTempDocuments(t);
+  const resolveProjectDir = createProjectOutput({ documents: () => documents });
+  const saveFile = createProjectOutputWriter({
+    documents: () => documents,
+    resolve: resolveProjectDir,
+  });
+
+  const makeStandaloneProject = (extra = {}) => ({
+    id: 'standalone-1',
+    name: 'Standalone Brand',
+    brandIntelligence: {
+      project_name: 'Standalone Brand',
+      brand_name: 'Standalone Brand',
+      niche: 'Niche',
+      target_audience: 'Audience',
+      pain_points: [],
+      goals: [],
+      usp: [],
+      positioning: '',
+      tone_of_voice: '',
+      offer: '',
+    },
+    createdAt: 1,
+    updatedAt: 1,
+    ...extra,
+  });
+
+  // 1. Lazy initialization persists and verifies ecosystemProjectId + projectOutputBinding BEFORE saving the file
+  let persistedDb = makeBackup([makeStandaloneProject()], []);
+  let savedDesktopState = JSON.stringify(persistedDb);
+  const operationLog = [];
+
+  const standaloneSnapshot = captureProjectExportSnapshot(persistedDb.projects[0]);
+  const lazyOutcome = await deliverProductExport({
+    projectSnapshot: standaloneSnapshot,
+    formatLabel: 'PDF',
+    hasDesktopRuntime: true,
+    buildPayload: () => ({
+      filename: 'Panduan Standalone.pdf',
+      bytes: new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31]),
+      mimeType: 'application/pdf',
+    }),
+    saveToDesktop: (snapshot, payload) =>
+      executeDesktopProductSave({
+        snapshot,
+        payload,
+        generateUuid: () => '66666666-7777-4888-8999-aaaaaaaaaaaa',
+        awaitPendingWrites: async () => ({
+          projects: persistedDb.projects,
+          products: persistedDb.products,
+          restoringDesktop: false,
+          pendingWritesCount: 0,
+          savedDesktopState,
+        }),
+        onVerifiedDatabaseUpdate: (saved, rawSerialized) => {
+          persistedDb = saved;
+          savedDesktopState = rawSerialized;
+        },
+        output: {
+          async saveDatabase(next) {
+            const p = next.projects[0];
+            operationLog.push(`saveDatabase:eco=${Boolean(p.ecosystemProjectId)}:binding=${p.projectOutputBinding ?? 'none'}`);
+            persistedDb = next;
+            return next;
+          },
+          async resolveProjectOutput(projectId) {
+            const p = persistedDb.projects.find((item) => item.id === projectId);
+            operationLog.push(`resolveProjectOutput:eco=${Boolean(p?.ecosystemProjectId)}`);
+            return resolveProjectDir(p);
+          },
+          async saveProjectOutputFile(req) {
+            const p = persistedDb.projects.find((item) => item.id === req.projectId);
+            operationLog.push(`saveProjectOutputFile:dbBinding=${p?.projectOutputBinding}:expected=${req.expectedBinding}`);
+            assert.equal(p?.projectOutputBinding, 'Standalone Brand');
+            assert.equal(req.expectedBinding, 'Standalone Brand');
+            return saveFile(p, req);
+          },
+        },
+      }),
+    triggerBrowserDownload: () => {
+      throw new Error('Browser download must not run');
+    },
+    showNotification: () => {},
+  });
+
+  assert.equal(lazyOutcome.status, 'saved');
+  assert.deepEqual(operationLog, [
+    'saveDatabase:eco=true:binding=none',
+    'resolveProjectOutput:eco=true',
+    'saveDatabase:eco=true:binding=Standalone Brand',
+    'saveProjectOutputFile:dbBinding=Standalone Brand:expected=Standalone Brand',
+  ]);
+  assert.equal(persistedDb.projects[0].projectOutputBinding, 'Standalone Brand');
+
+  // 2. Binding persistence failure BEFORE file publication must halt without writing any file
+  let failPersistDb = makeBackup(
+    [makeStandaloneProject({ id: 'fail-bind', name: 'Fail Binding Brand', ecosystemProjectId: '77777777-8888-4999-8aaa-bbbbbbbbbbbb' })],
+    []
+  );
+  let publishAttempted = false;
+  let browserFallbackUsed = false;
+  const failNotifications = [];
+
+  const failPersistOutcome = await deliverProductExport({
+    projectSnapshot: captureProjectExportSnapshot(failPersistDb.projects[0]),
+    formatLabel: 'DOCX',
+    hasDesktopRuntime: true,
+    buildPayload: () => ({
+      filename: 'Tidak Boleh Terbit.docx',
+      bytes: new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    }),
+    saveToDesktop: (snapshot, payload) =>
+      executeDesktopProductSave({
+        snapshot,
+        payload,
+        generateUuid: () => '88888888-9999-4aaa-8bbb-cccccccccccc',
+        awaitPendingWrites: async () => ({
+          projects: failPersistDb.projects,
+          products: failPersistDb.products,
+          restoringDesktop: false,
+          pendingWritesCount: 0,
+          savedDesktopState: JSON.stringify(failPersistDb),
+        }),
+        onVerifiedDatabaseUpdate: () => {},
+        output: {
+          async saveDatabase() {
+            throw new Error('Disk DB terkunci saat menyimpan binding');
+          },
+          async resolveProjectOutput(projectId) {
+            return resolveProjectDir(failPersistDb.projects.find((item) => item.id === projectId));
+          },
+          async saveProjectOutputFile() {
+            publishAttempted = true;
+            throw new Error('Should never reach file publication');
+          },
+        },
+      }),
+    triggerBrowserDownload: () => {
+      browserFallbackUsed = true;
+    },
+    showNotification: (message, type) => failNotifications.push({ message, type }),
+  });
+
+  assert.equal(failPersistOutcome.status, 'failed');
+  assert.equal(publishAttempted, false);
+  assert.equal(browserFallbackUsed, false);
+  assert.match(failNotifications.at(-1).message, /Disk DB terkunci saat menyimpan binding/);
+  await assert.rejects(
+    fs.stat(path.join(documents, 'Aladzan Corpora Apps', 'Projects', 'Fail Binding Brand', 'Produk', 'Tidak Boleh Terbit.docx')),
+    { code: 'ENOENT' }
+  );
+
+  // 3. Snapshot binding vs latest DB binding mismatch must stop immediately without silent fallback
+  let mismatchDb = makeBackup(
+    [
+      makeStandaloneProject({
+        id: 'mismatch-1',
+        name: 'Mismatch Brand',
+        ecosystemProjectId: '99999999-aaaa-4bbb-8ccc-dddddddddddd',
+        projectOutputBinding: 'Folder Lama',
+      }),
+    ],
+    []
+  );
+  const initialSnapshot = captureProjectExportSnapshot(mismatchDb.projects[0]);
+  // Simulate unauthorized or concurrent change to projectOutputBinding while export builds
+  mismatchDb = makeBackup(
+    [{ ...mismatchDb.projects[0], projectOutputBinding: 'Folder Dialihkan' }],
+    []
+  );
+  let mismatchSaveCalled = false;
+  let mismatchBrowserCalled = false;
+  const mismatchNotifications = [];
+
+  const mismatchOutcome = await deliverProductExport({
+    projectSnapshot: initialSnapshot,
+    formatLabel: 'TXT',
+    hasDesktopRuntime: true,
+    buildPayload: () => ({
+      filename: 'Prompt.txt',
+      bytes: new TextEncoder().encode('PROMPT 1'),
+      mimeType: 'text/plain',
+    }),
+    saveToDesktop: (snapshot, payload) =>
+      executeDesktopProductSave({
+        snapshot,
+        payload,
+        generateUuid: () => 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+        awaitPendingWrites: async () => ({
+          projects: mismatchDb.projects,
+          products: mismatchDb.products,
+          restoringDesktop: false,
+          pendingWritesCount: 0,
+          savedDesktopState: JSON.stringify(mismatchDb),
+        }),
+        onVerifiedDatabaseUpdate: () => {},
+        output: {
+          async saveDatabase(next) {
+            return next;
+          },
+          async resolveProjectOutput() {
+            throw new Error('resolveProjectOutput must not be called on binding mismatch');
+          },
+          async saveProjectOutputFile() {
+            mismatchSaveCalled = true;
+            throw new Error('saveProjectOutputFile must not be called');
+          },
+        },
+      }),
+    triggerBrowserDownload: () => {
+      mismatchBrowserCalled = true;
+    },
+    showNotification: (message, type) => mismatchNotifications.push({ message, type }),
+  });
+
+  assert.equal(mismatchOutcome.status, 'failed');
+  assert.equal(mismatchSaveCalled, false);
+  assert.equal(mismatchBrowserCalled, false);
+  assert.match(mismatchOutcome.error, /HOLD: Binding folder proyek berubah dari "Folder Awal"|HOLD: Binding folder proyek berubah dari "Folder Lama" menjadi "Folder Dialihkan"/);
+
+  // Also reject if snapshot had undefined binding while latest DB concurrently gained a binding
+  const emptyBindingSnap = captureProjectExportSnapshot(
+    makeStandaloneProject({
+      id: 'mismatch-2',
+      name: 'Race Brand',
+      ecosystemProjectId: 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff',
+      projectOutputBinding: undefined,
+    })
+  );
+  const racedDb = makeBackup(
+    [
+      makeStandaloneProject({
+        id: 'mismatch-2',
+        name: 'Race Brand',
+        ecosystemProjectId: 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff',
+        projectOutputBinding: 'Race Brand',
+      }),
+    ],
+    []
+  );
+  await assert.rejects(
+    executeDesktopProductSave({
+      snapshot: emptyBindingSnap,
+      payload: { filename: 'x.txt', bytes: new Uint8Array([1, 2]), mimeType: 'text/plain' },
+      generateUuid: () => 'cccccccc-dddd-4eee-8fff-000000000000',
+      awaitPendingWrites: async () => ({
+        projects: racedDb.projects,
+        products: racedDb.products,
+        restoringDesktop: false,
+        pendingWritesCount: 0,
+        savedDesktopState: JSON.stringify(racedDb),
+      }),
+      onVerifiedDatabaseUpdate: () => {},
+      output: {
+        async saveDatabase(next) {
+          return next;
+        },
+        async resolveProjectOutput() {
+          throw new Error('Must not resolve after mismatch');
+        },
+        async saveProjectOutputFile() {
+          throw new Error('Must not write after mismatch');
+        },
+      },
+    }),
+    /HOLD: Binding folder proyek berubah selama proses ekspor/
+  );
+
+  // 4. If file is already written & verified on disk, post-save metadata failure must report honest path and warn against re-export
+  let partialDb = makeBackup(
+    [
+      makeStandaloneProject({
+        id: 'partial-1',
+        name: 'Partial Brand',
+        ecosystemProjectId: 'dddddddd-eeee-4fff-8000-111111111111',
+      }),
+    ],
+    []
+  );
+  const resolvedPartial = await resolveProjectDir(partialDb.projects[0]);
+  partialDb = makeBackup(
+    [{ ...partialDb.projects[0], projectOutputBinding: resolvedPartial.binding }],
+    []
+  );
+  const partialNotifications = [];
+  let partialBrowserFallback = false;
+
+  const partialOutcome = await deliverProductExport({
+    projectSnapshot: captureProjectExportSnapshot(partialDb.projects[0]),
+    formatLabel: 'XLSX',
+    hasDesktopRuntime: true,
+    buildPayload: () => ({
+      filename: 'Laporan Sudah Tersimpan.xlsx',
+      bytes: new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x10]),
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    }),
+    saveToDesktop: (snapshot, payload) =>
+      executeDesktopProductSave({
+        snapshot,
+        payload,
+        generateUuid: () => 'eeeeeeee-ffff-4000-8111-222222222222',
+        awaitPendingWrites: async () => ({
+          projects: partialDb.projects,
+          products: partialDb.products,
+          restoringDesktop: false,
+          pendingWritesCount: 0,
+          savedDesktopState: JSON.stringify(partialDb),
+        }),
+        onVerifiedDatabaseUpdate: () => {},
+        output: {
+          async saveDatabase(next) {
+            return next;
+          },
+          async resolveProjectOutput(projectId) {
+            return resolveProjectDir(partialDb.projects.find((item) => item.id === projectId));
+          },
+          async saveProjectOutputFile(req) {
+            return saveFile(
+              partialDb.projects.find((item) => item.id === req.projectId),
+              req
+            );
+          },
+        },
+        afterFileSaved: async () => {
+          throw new Error('Metadata checksum tidak tersinkronisasi');
+        },
+      }),
+    triggerBrowserDownload: () => {
+      partialBrowserFallback = true;
+    },
+    showNotification: (message, type) => partialNotifications.push({ message, type }),
+  });
+
+  assert.equal(partialOutcome.status, 'saved_metadata_failed');
+  assert.equal(partialBrowserFallback, false);
+  assert.equal(existsSync(partialOutcome.result.location), true);
+  assert.equal(partialNotifications.at(-1).type, 'error');
+  assert.match(partialNotifications.at(-1).message, new RegExp(partialOutcome.result.location.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.match(partialNotifications.at(-1).message, /Metadata checksum tidak tersinkronisasi/);
+  assert.match(partialNotifications.at(-1).message, /Jangan export ulang agar tidak terjadi duplikasi file/);
+});
+

@@ -256,8 +256,12 @@ function createProjectOutputWriter({ documents, resolve, io = fs }) {
         throw hold('Identitas ekosistem proyek berubah sebelum file disimpan.');
       }
     }
-    if (expectedBinding !== undefined && project?.projectOutputBinding !== undefined &&
-        !samePath(String(project.projectOutputBinding), String(expectedBinding))) {
+    if (expectedBinding !== undefined) {
+      if (typeof project?.projectOutputBinding !== 'string' ||
+          !samePath(String(project.projectOutputBinding), String(expectedBinding))) {
+        throw hold('Binding folder proyek berubah atau belum tersimpan terverifikasi di database.');
+      }
+    } else if (project?.projectOutputBinding !== undefined) {
       throw hold('Binding folder proyek berubah sebelum file disimpan.');
     }
 
@@ -265,6 +269,9 @@ function createProjectOutputWriter({ documents, resolve, io = fs }) {
     const { stem, ext } = validateOutputFilename(filename);
 
     const resolved = await resolveFn(project, { category, openOnly: false });
+    if (expectedBinding !== undefined && !samePath(String(resolved.binding), String(expectedBinding))) {
+      throw hold('Folder tujuan tidak sesuai dengan binding folder proyek yang terverifikasi.');
+    }
     const categoryDir = await io.realpath(resolved.location);
     const dirStat = await statIfPresent(categoryDir, io);
     if (!dirStat || !dirStat.isDirectory() || dirStat.isSymbolicLink() || !samePath(categoryDir, resolved.location)) {
@@ -370,9 +377,15 @@ function registerProjectOutputSave({ ipcMain, channel, authorize, readProject, s
     if (typeof expectedEcosystemProjectId !== 'string' || !uuid.test(expectedEcosystemProjectId)) {
       throw hold('Identitas ekosistem proyek wajib disertakan sebelum menyimpan file.');
     }
+    if (typeof expectedBinding !== 'string' || !validName(expectedBinding)) {
+      throw hold('Binding folder proyek wajib tersimpan dan terverifikasi sebelum menyimpan file.');
+    }
 
     const project = await readProject(projectId);
     if (!project) throw hold('Proyek tidak ditemukan di database.');
+    if (typeof project.projectOutputBinding !== 'string' || !validName(project.projectOutputBinding)) {
+      throw hold('Binding folder proyek belum tersimpan di database.');
+    }
     authorize(event);
     const saved = await saveFile(project, {
       category,
