@@ -32,6 +32,8 @@ export interface QualityCheckResult {
 
 export interface OutputFormatAvailability {
   format: PromisedOutputFormat;
+  contentValid: boolean;
+  fileGenerated: boolean;
   available: boolean;
   detail: string;
 }
@@ -46,12 +48,19 @@ export interface ItemQualityAssessment {
   failureReasons: string[];
 }
 
-export function getPromisedOutputFormats(productType?: ProductType): PromisedOutputFormat[] {
+export function getPromisedOutputFormats(
+  productType?: ProductType,
+  item?: Pick<Item, "title" | "description">,
+): PromisedOutputFormat[] {
   switch (productType) {
     case "prompt-pack":
       return ["PDF", "TXT"];
-    case "template-pack":
-      return ["PDF", "XLSX", "DOCX"];
+    case "template-pack": {
+      const briefText = `${item?.title || ""} ${item?.description || ""}`.toLowerCase();
+      const explicitlyMentionsDocx =
+        briefText.includes("docx") || briefText.includes("word") || briefText.includes("dokumen word");
+      return explicitlyMentionsDocx ? ["PDF", "XLSX", "DOCX"] : ["PDF", "XLSX"];
+    }
     default:
       return productType ? ["PDF"] : [];
   }
@@ -68,21 +77,21 @@ function walkBlocks(blocks: DocumentBlock[], visit: (block: DocumentBlock) => vo
     if (block.type === "blockquote") {
       walkBlocks(block.children, visit);
     } else if (block.type === "list") {
-      for (const item of block.items) {
-        walkBlocks(item.children, visit);
+      for (const listItem of block.items) {
+        walkBlocks(listItem.children, visit);
       }
     }
   }
 }
 
 function collectListItems(blocks: DocumentBlock[]): ListItemNode[] {
-  const items: ListItemNode[] = [];
+  const listItems: ListItemNode[] = [];
   walkBlocks(blocks, block => {
     if (block.type === "list") {
-      items.push(...block.items);
+      listItems.push(...block.items);
     }
   });
-  return items;
+  return listItems;
 }
 
 function countVisibleWords(blocks: DocumentBlock[]): number {
@@ -262,49 +271,68 @@ function evaluateOutputFormats(
   product: Product,
   model: DocumentModel,
   visibleWords: number,
+  item?: Pick<Item, "title" | "description">,
 ): OutputFormatAvailability[] {
-  const promised = getPromisedOutputFormats(product.type);
+  const promised = getPromisedOutputFormats(product.type, item);
+  const hasValidContent = model.blocks.length > 0 && visibleWords >= 3;
+
   return promised.map(format => {
     switch (format) {
       case "PDF": {
-        const available = model.blocks.length > 0 && visibleWords >= 3;
+        const contentValid = hasValidContent;
+        const fileGenerated = contentValid;
+        const available = contentValid;
         return {
           format,
+          contentValid,
+          fileGenerated,
           available,
           detail: available
-            ? "PDF siap dirender."
-            : "Format PDF belum tersedia karena blok dokumen masih kosong.",
+            ? "Prasyarat konten PDF terpenuhi dan file siap dirender."
+            : "Format PDF belum tersedia karena konten masih kosong.",
         };
       }
       case "TXT": {
         const validPrompts = model.promptBlocks.filter(p => p.content.trim().length > 0);
-        const available = validPrompts.length >= 1;
+        const contentValid = validPrompts.length >= 1;
+        const fileGenerated = contentValid;
+        const available = contentValid;
         return {
           format,
+          contentValid,
+          fileGenerated,
           available,
           detail: available
-            ? `TXT siap diekspor (${validPrompts.length} blok prompt).`
+            ? `Prasyarat TXT terpenuhi (${validPrompts.length} blok prompt siap diekspor).`
             : "Format TXT belum tersedia karena tidak ditemukan blok prompt siap salin (```text ... ```).",
         };
       }
       case "XLSX": {
         const validTables = model.tableBlocks.filter(t => t.headers.filter(Boolean).length >= 2);
-        const available = validTables.length >= 1;
+        const contentValid = validTables.length >= 1;
+        const fileGenerated = contentValid;
+        const available = contentValid;
         return {
           format,
+          contentValid,
+          fileGenerated,
           available,
           detail: available
-            ? `XLSX siap diekspor (${validTables.length} tabel template).`
+            ? `Prasyarat XLSX terpenuhi (${validTables.length} tabel template siap diekspor).`
             : "Format XLSX belum tersedia karena belum ada tabel template Markdown berkolom jelas.",
         };
       }
       case "DOCX": {
-        const available = model.blocks.length >= 2 && model.tableBlocks.length >= 1;
+        const contentValid = model.blocks.length >= 2 && model.tableBlocks.length >= 1;
+        const fileGenerated = contentValid;
+        const available = contentValid;
         return {
           format,
+          contentValid,
+          fileGenerated,
           available,
           detail: available
-            ? "DOCX siap diekspor."
+            ? "Prasyarat DOCX terpenuhi dan dokumen siap diekspor."
             : "Format DOCX belum tersedia karena struktur bagian dan tabel template belum lengkap.",
         };
       }
@@ -314,7 +342,7 @@ function evaluateOutputFormats(
 
 export function evaluateItemQuality(options: {
   projectId: string;
-  item?: Pick<Item, "itemId" | "title">;
+  item?: { itemId: string; title?: string; description?: string };
   work?: WorkItem;
   products: Product[];
   allWorkItems?: Record<string, WorkItem>;
@@ -429,7 +457,7 @@ export function evaluateItemQuality(options: {
   const boundProduct = bindingPassed ? candidateById : undefined;
   const inspectableProduct = boundProduct ?? candidateById;
 
-  // Parse document once via unified Q3/Q4 Document IR
+  // Parse document via unified Q3/Q4 Document IR
   const inspectionType: ProductType | undefined =
     work.productType && productTypes.includes(work.productType)
       ? work.productType
@@ -470,12 +498,14 @@ export function evaluateItemQuality(options: {
     structureDetail = struct.detail;
   }
 
-  // Check 4: Promised output formats availability
+  // Check 4: Promised output formats availability (distinguishing promised formats vs supported)
   const outputFormats =
     inspectionType && inspectableProduct && model
-      ? evaluateOutputFormats({ ...inspectableProduct, type: inspectionType }, model, visibleWords)
-      : getPromisedOutputFormats(inspectionType).map(format => ({
+      ? evaluateOutputFormats({ ...inspectableProduct, type: inspectionType }, model, visibleWords, item ? { title: item.title ?? "", description: item.description ?? "" } : undefined)
+      : getPromisedOutputFormats(inspectionType, item ? { title: item.title ?? "", description: item.description ?? "" } : undefined).map(format => ({
           format,
+          contentValid: false,
+          fileGenerated: false,
           available: false,
           detail: `Format ${format} belum tersedia karena konten produk belum lengkap.`,
         }));
@@ -486,7 +516,7 @@ export function evaluateItemQuality(options: {
     .filter(entry => !entry.available)
     .map(entry => entry.detail);
   const formatsDetail = formatsPassed
-    ? `Seluruh format output tersedia (${outputFormats.map(f => f.format).join(", ")}).`
+    ? `Seluruh format output yang dijanjikan tersedia (${outputFormats.map(f => f.format).join(", ")}).`
     : missingFormatDetails.join(" ") || "Format output yang dijanjikan belum tersedia.";
 
   const checks: QualityCheckResult[] = [
@@ -512,7 +542,7 @@ export function evaluateItemQuality(options: {
     },
     {
       id: "promised_output_formats",
-      label: "Ketersediaan format output",
+      label: "Format output yang dijanjikan",
       passed: formatsPassed,
       detail: formatsDetail,
     },
