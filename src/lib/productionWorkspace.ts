@@ -1,6 +1,7 @@
 import { readOfferHandoff } from "./offerHandoff";
 import { canonical, fingerprint, invariant, productTypes, readPlan, sha,
-  type Envelope, type Fulfillment, type ItemStatus, type Plan, type ProductionType } from "./productionWire";
+  type Envelope, type Fulfillment, type Item, type ItemStatus, type Plan, type ProductionType } from "./productionWire";
+import { evaluateItemQuality, formatQualityFailureMessage } from "./productionQuality";
 import type { BrandIntelligence, Product, Project } from "../types";
 import type { ForgeBackup } from "./forgeBackup";
 import type { SavedReport } from "./productionReport";
@@ -170,7 +171,36 @@ export function resultFingerprint(item: WorkItem, product?: Product) {
   } : { note: item.externalNote });
 }
 
-export async function confirmResult(project: Project, item: WorkItem, products: Product[]) {
+export async function confirmResult(
+  project: Project,
+  item: WorkItem,
+  products: Product[],
+  itemMeta?: Pick<Item, "itemId" | "title">,
+) {
+  const activeRevision = project.productionWorkspace
+    ? project.productionWorkspace.revisions[project.productionWorkspace.active]
+    : undefined;
+  const resolvedMeta =
+    itemMeta ??
+    (activeRevision
+      ? (() => {
+          const matchedEntry = Object.entries(activeRevision.items).find(([, entry]) => entry === item);
+          const matchedItem = matchedEntry
+            ? activeRevision.envelope.payload.items.find(planItem => planItem.itemId === matchedEntry[0])
+            : undefined;
+          return matchedItem ? { itemId: matchedItem.itemId, title: matchedItem.title } : undefined;
+        })()
+      : undefined);
+
+  const assessment = evaluateItemQuality({
+    projectId: project.id,
+    item: resolvedMeta,
+    work: item,
+    products,
+    allWorkItems: activeRevision?.items,
+  });
+  invariant(assessment.readyAllowed, formatQualityFailureMessage(assessment));
+
   const product = productForItem(project.id, item, products);
   invariant(item.fulfillment === "external" ? item.externalNote?.trim() : product, "Hasil aktual belum tersimpan atau bukti eksternal belum tersedia.");
   const hash = await resultFingerprint(item, product);

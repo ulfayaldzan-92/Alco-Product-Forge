@@ -11,11 +11,13 @@ import {
   Download,
   FileCheck2,
   Package as PackageIcon,
+  ShieldCheck,
   X,
 } from "lucide-react";
 import type { Product, Project } from "../types";
 import { invariant } from "../lib/productionWire";
 import { prepareReport } from "../lib/productionReport";
+import { evaluateItemQuality, type ItemQualityAssessment } from "../lib/productionQuality";
 import { productForItem } from "../lib/productionWorkspace";
 import {
   FULFILLMENT_LABELS,
@@ -62,6 +64,21 @@ export const ProductionReportModal: React.FC<ProductionReportModalProps> = ({
   const packageSummaries = plan.packages.map(pkg =>
     getPackageReadiness(pkg, active, project.id, products),
   );
+  const itemAssessments = new Map<string, ItemQualityAssessment>(
+    plan.items.map(item => [
+      item.itemId,
+      evaluateItemQuality({
+        projectId: project.id,
+        item,
+        work: active.items[item.itemId],
+        products,
+        allWorkItems: active.items,
+      }),
+    ]),
+  );
+  const qcPassedCount = plan.items.filter(
+    item => itemAssessments.get(item.itemId)?.readyAllowed,
+  ).length;
 
   const togglePackage = (packageId: string) => {
     setSelectedIds(prev =>
@@ -229,51 +246,136 @@ export const ProductionReportModal: React.FC<ProductionReportModalProps> = ({
             </div>
           </div>
 
-          {/* Item Readiness Overview */}
-          <div className="space-y-2.5">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text3)]">
-              Status Kesiapan Item ({plan.items.length})
-            </h3>
+          {/* Item Readiness & Quality Control Overview */}
+          <div className="space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text3)]">
+                  Pemeriksaan Quality Control & Kesiapan Item ({plan.items.length})
+                </h3>
+                <p className="text-[11px] text-[var(--text3)] mt-0.5">
+                  Review kualitas isi dan konfirmasi akhir kesiapan jual tetap dilakukan oleh Anda.
+                </p>
+              </div>
+              <span
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold w-fit shrink-0 ${
+                  qcPassedCount === plan.items.length
+                    ? "bg-[#10B981]/15 text-[#10B981]"
+                    : "bg-[#F59E0B]/15 text-[#D97706] dark:text-[#FBBF24]"
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>
+                  {qcPassedCount} / {plan.items.length} lolos QC minimum
+                </span>
+              </span>
+            </div>
+
             <div className="divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)] bg-[var(--surface2)]/40 overflow-hidden">
               {plan.items.map(item => {
                 const work = active.items[item.itemId];
                 const saved = work ? productForItem(project.id, work, products) : undefined;
                 const status = work?.status ?? "pending";
+                const assessment = itemAssessments.get(item.itemId)!;
 
                 return (
                   <div
                     key={item.itemId}
-                    className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                    className="px-4 py-3.5 space-y-2.5 text-xs"
                   >
-                    <div className="min-w-0">
-                      <p className="font-semibold text-[var(--text)] truncate">
-                        {item.title}
-                      </p>
-                      <p className="text-[11px] text-[var(--text3)] truncate">
-                        {work ? FULFILLMENT_LABELS[work.fulfillment] : "-"}
-                        {work?.productType
-                          ? ` · ${PRODUCT_TYPE_LABELS[work.productType]}`
-                          : ""}
-                        {saved
-                          ? ` · Konten${saved.coverImage ? ", Cover" : ""}${saved.marketingKit ? ", Marketing Copy" : ""}${saved.audioUrl ? ", Audio" : ""}`
-                          : work?.fulfillment === "external" && work.externalNote
-                          ? ` · ${work.externalNote}`
-                          : ""}
-                      </p>
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-semibold text-[var(--text)] truncate">
+                          {item.title}
+                        </p>
+                        <p className="text-[11px] text-[var(--text3)] truncate">
+                          {work ? FULFILLMENT_LABELS[work.fulfillment] : "-"}
+                          {work?.productType
+                            ? ` · ${PRODUCT_TYPE_LABELS[work.productType]}`
+                            : ""}
+                          {saved
+                            ? ` · Konten${saved.coverImage ? ", Cover" : ""}${saved.marketingKit ? ", Marketing Copy" : ""}${saved.audioUrl ? ", Audio" : ""}`
+                            : work?.fulfillment === "external" && work.externalNote
+                            ? ` · ${work.externalNote}`
+                            : ""}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold ${
+                            assessment.readyAllowed
+                              ? "bg-[#10B981]/15 text-[#10B981]"
+                              : "bg-[var(--error)]/10 text-[var(--error)]"
+                          }`}
+                        >
+                          <ShieldCheck className="w-3 h-3" />
+                          {assessment.readyAllowed ? "QC Lolos" : "QC Gagal"}
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-[10px] font-bold ${
+                            status === "ready"
+                              ? "bg-[#10B981]/15 text-[#10B981]"
+                              : status === "needs_review"
+                              ? "bg-[#F59E0B]/15 text-[#D97706] dark:text-[#FBBF24]"
+                              : status === "in_progress"
+                              ? "bg-[#2563EB]/15 text-[#2563EB]"
+                              : "bg-[var(--surface3)] text-[var(--text2)]"
+                          }`}
+                        >
+                          {STATUS_LABELS[status]}
+                        </span>
+                      </div>
                     </div>
-                    <span
-                      className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-[10px] font-bold shrink-0 w-fit ${
-                        status === "ready"
-                          ? "bg-[#10B981]/15 text-[#10B981]"
-                          : status === "needs_review"
-                          ? "bg-[#F59E0B]/15 text-[#D97706] dark:text-[#FBBF24]"
-                          : status === "in_progress"
-                          ? "bg-[#2563EB]/15 text-[#2563EB]"
-                          : "bg-[var(--surface3)] text-[var(--text2)]"
-                      }`}
-                    >
-                      {STATUS_LABELS[status]}
-                    </span>
+
+                    {/* Deterministic Checks + Output Availability Strip */}
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                      {assessment.checks.map(check => (
+                        <span
+                          key={check.id}
+                          title={check.detail}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border ${
+                            check.passed
+                              ? "border-[#10B981]/25 bg-[#10B981]/10 text-[#10B981]"
+                              : "border-[var(--error)]/25 bg-[var(--error)]/10 text-[var(--error)]"
+                          }`}
+                        >
+                          {check.passed ? "✓" : "✕"} {check.label}
+                        </span>
+                      ))}
+                      {assessment.outputFormats.map(fmt => (
+                        <span
+                          key={fmt.format}
+                          title={fmt.detail}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-semibold ${
+                            fmt.available
+                              ? "border-[var(--border)] bg-[var(--surface)] text-[var(--text2)]"
+                              : "border-[var(--error)]/25 bg-[var(--error)]/5 text-[var(--error)]"
+                          }`}
+                        >
+                          {fmt.format} {fmt.available ? "✓" : "✕"}
+                        </span>
+                      ))}
+                    </div>
+
+                    {!assessment.readyAllowed && assessment.failureReasons.length > 0 && (
+                      <div className="rounded-xl border border-[var(--error)]/25 bg-[var(--error)]/5 px-3 py-2 text-[11px] text-[var(--error)] space-y-1">
+                        <p className="font-semibold">
+                          Belum dapat dinyatakan siap jual (draft/hasil tetap tersimpan):
+                        </p>
+                        <ul className="space-y-0.5 pl-1">
+                          {assessment.failureReasons.map((reason, idx) => (
+                            <li key={idx}>• {reason}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {assessment.readyAllowed && status !== "ready" && (
+                      <p className="text-[11px] text-[#D97706] dark:text-[#FBBF24]">
+                        Lolos pemeriksaan QC minimum — menunggu review konten dan konfirmasi siap dari pengguna.
+                      </p>
+                    )}
                   </div>
                 );
               })}

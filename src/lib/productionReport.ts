@@ -1,4 +1,5 @@
 import { productForItem, resultFingerprint, type WorkRevision } from "./productionWorkspace";
+import { evaluateItemQuality } from "./productionQuality";
 import { ACS, APF, fingerprint, invariant, validateReport, version, wrap,
   type Envelope, type ProductionResult, type Report } from "./productionWire";
 import type { Product, Project } from "../types";
@@ -53,13 +54,21 @@ export async function prepareReport(project: Project, products: Product[], packa
   const plan = revision.envelope.payload;
   invariant(project.sourceCreativeProjectId === plan.sourceProject.id && project.ecosystemProjectId === plan.ecosystemProjectId,
     "Identitas workspace berubah.");
-  const results: ProductionResult[] = await Promise.all(plan.items.map(async ({ itemId }) => {
+  const results: ProductionResult[] = await Promise.all(plan.items.map(async planItem => {
+    const { itemId } = planItem;
     const work = revision.items[itemId];
     invariant(work, "Status item tidak tersedia.");
     const base = { itemId, status: work.status, fulfillment: work.fulfillment };
     if (work.status !== "ready") return base;
+    const assessment = evaluateItemQuality({
+      projectId: project.id,
+      item: planItem,
+      work,
+      products,
+      allWorkItems: revision.items,
+    });
     const product = productForItem(project.id, work, products);
-    if ((work.fulfillment !== "external" && !product) || await resultFingerprint(work, product) !== work.resultFingerprint) {
+    if (!assessment.readyAllowed || (work.fulfillment !== "external" && !product) || await resultFingerprint(work, product) !== work.resultFingerprint) {
       return { ...base, status: "needs_review" };
     }
     if (!product) return { ...base, resultRevisionId: work.resultRevisionId, externalNote: work.externalNote };

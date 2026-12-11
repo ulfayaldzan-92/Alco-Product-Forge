@@ -236,7 +236,19 @@ test('assignProductionFormat persists format before startProduction and blocks c
     projectId: project.id,
     title: 'Template Audit',
     type: 'template-pack',
-    content: '# Template Audit Lengkap\nIsi produk.',
+    content: [
+      '# Template Audit Lengkap',
+      '## Tujuan & Petunjuk Penggunaan',
+      'Gunakan template ini untuk audit.',
+      '### Template Kosong (Siap Pakai)',
+      '| No | Kategori | Status |',
+      '|---|---|---|',
+      '| 1 | | |',
+      '### Contoh Terisi (Terpisah)',
+      '| No | Kategori | Status |',
+      '|---|---|---|',
+      '| 1 | Keuangan | Lulus |',
+    ].join('\n'),
     createdAt: Date.now(),
   };
   products.push(savedTemplate);
@@ -278,6 +290,30 @@ test('revision preserves existing item decisions, keeps old product, and prepare
   const products = [];
 
   // Complete itemMain and itemShared (making Paket Core ready)
+  const sampleContentMap = {
+    ebook: [
+      '# Blueprint Bisnis',
+      '## Pengantar',
+      'Panduan praktis untuk membangun sistem kerja yang terukur, efisien, dan berkelanjutan bagi pemilik usaha.',
+      '## Bab 1: Fondasi Sistem',
+      'Pembahasan mendalam tentang penyusunan SOP langkah demi langkah, pembagian peran operasional secara jelas, dan teknik pendelegasian tugas harian.',
+      '## Bab 2: Evaluasi Berkala',
+      'Cara meninjau metrik kinerja mingguan secara objektif.',
+    ].join('\n'),
+    'template-pack': [
+      '# Template Audit',
+      '## Tujuan & Petunjuk Penggunaan',
+      'Gunakan tabel di bawah untuk pencatatan audit harian.',
+      '### Template Kosong (Siap Pakai)',
+      '| No | Parameter | Status |',
+      '|---|---|---|',
+      '| 1 | | |',
+      '### Contoh Terisi (Terpisah)',
+      '| No | Parameter | Status |',
+      '|---|---|---|',
+      '| 1 | Kualitas | Lulus |',
+    ].join('\n'),
+  };
   for (const [itemId, type, title] of [
     [IDS.itemMain, 'ebook', 'Blueprint Bisnis'],
     [IDS.itemShared, 'template-pack', 'Template Audit'],
@@ -288,11 +324,11 @@ test('revision preserves existing item decisions, keeps old product, and prepare
       projectId: project.id,
       title,
       type,
-      content: `# ${title}\nMateri siap rilis.`,
+      content: sampleContentMap[type],
       createdAt: Date.now(),
     };
     products.push(prod);
-    const ready = await confirmResult(project, started, products);
+    const ready = await confirmResult(project, started, products, { itemId, title });
     project = updateWorkItem(project, IDS.rev1, itemId, () => ready);
   }
 

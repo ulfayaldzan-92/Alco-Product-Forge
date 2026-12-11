@@ -166,6 +166,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
   const [generatedProduct, setGeneratedProduct] = useState<Product | null>(productionItem?.saved ?? null);
   const [activeSubTab, setActiveSubTab] = useState<'content' | 'marketing' | 'assets'>('content');
   const [actionBusy, setActionBusy] = useState(false);
+  const [qcErrorMessage, setQcErrorMessage] = useState<string | null>(null);
 
   const contentRef = useRef<HTMLDivElement>(null);
 
@@ -180,6 +181,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
     actionBusy;
 
   React.useEffect(() => {
+    setQcErrorMessage(null);
     if (productionItem) {
       setTitleIdea(productionItem.title);
       if (productionItem.productType) {
@@ -213,10 +215,13 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
   const handleConfirmReadyClick = async () => {
     if (!productionItem || !onConfirmReady || isGeneratingAny) return;
     setActionBusy(true);
+    setQcErrorMessage(null);
     try {
       await onConfirmReady(productionItem.itemId);
     } catch (err) {
-      showNotification(err instanceof Error ? err.message : 'Gagal mengonfirmasi hasil siap.', 'error');
+      const message = err instanceof Error ? err.message : 'Gagal mengonfirmasi hasil siap.';
+      setQcErrorMessage(message);
+      showNotification(message.split('\n')[0] || message, 'error');
     } finally {
       setActionBusy(false);
     }
@@ -225,6 +230,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
   const handleStartReplacementClick = async () => {
     if (!productionItem || !onStartReplacement || isGeneratingAny) return;
     setActionBusy(true);
+    setQcErrorMessage(null);
     try {
       await onStartReplacement(productionItem.itemId);
       setGeneratedProduct(null);
@@ -867,6 +873,31 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
               </button>
             )}
           </div>
+        </div>
+      )}
+
+      {productionItem && qcErrorMessage && (
+        <div
+          role="alert"
+          className="rounded-2xl border border-[var(--error)]/30 bg-[var(--error)]/10 p-4 flex items-start justify-between gap-3 text-xs text-[var(--error)]"
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="font-bold">Konfirmasi Siap Ditolak oleh Quality Control</p>
+              <div className="whitespace-pre-line leading-relaxed text-[11px]">
+                {qcErrorMessage}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setQcErrorMessage(null)}
+            className="p-1 rounded-lg hover:bg-[var(--error)]/15 transition-colors cursor-pointer shrink-0"
+            title="Tutup peringatan"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 

@@ -1,5 +1,6 @@
 import type { Product, ProductType } from "../types";
 import type { Fulfillment, Item, ItemStatus, Package, Plan, Role } from "./productionWire";
+import { evaluateItemQuality } from "./productionQuality";
 import { productForItem, type WorkItem, type WorkRevision } from "./productionWorkspace";
 
 export const ROLE_ORDER: readonly Role[] = ["main", "bonus", "bump", "upsell"];
@@ -164,13 +165,22 @@ export function getPackageReadiness(
         ? Boolean(work.externalNote?.trim())
         : Boolean(productForItem(projectId, work, products))
       : false;
-    if (work?.status === "ready" && hasEvidence) {
+    const qualityPassed = work
+      ? evaluateItemQuality({
+          projectId,
+          item: item ?? { itemId: entry.itemId, title: entry.itemId },
+          work,
+          products,
+          allWorkItems: revision.items,
+        }).readyAllowed
+      : false;
+    if (work?.status === "ready" && hasEvidence && qualityPassed) {
       readyRequiredCount += 1;
     } else {
       missingItems.push({
         itemId: entry.itemId,
         title: item?.title ?? entry.itemId,
-        status: work?.status ?? "pending",
+        status: work?.status === "ready" && (!hasEvidence || !qualityPassed) ? "needs_review" : (work?.status ?? "pending"),
       });
     }
   }

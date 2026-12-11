@@ -775,8 +775,10 @@ export default function App() {
     await commitProduction(async snapshot => {
       const row = snapshot.projects.find(x => x.id === projectId);
       invariant(row?.productionWorkspace?.active === revisionId, 'Revisi produksi sudah berubah.');
-      const currentWork = row.productionWorkspace.revisions[revisionId].items[itemId];
-      const confirmed = await confirmResult(row, currentWork, snapshot.products);
+      const revision = row.productionWorkspace.revisions[revisionId];
+      const currentWork = revision.items[itemId];
+      const itemMeta = revision.envelope.payload.items.find(item => item.itemId === itemId);
+      const confirmed = await confirmResult(row, currentWork, snapshot.products, itemMeta);
       return {
         ...snapshot,
         projects: snapshot.projects.map(x =>
@@ -784,7 +786,7 @@ export default function App() {
         ),
       };
     });
-    showNotification('Item produksi dikonfirmasi siap!', 'success');
+    showNotification('Item produksi lolos Quality Control dan dikonfirmasi siap!', 'success');
   };
 
   const startProductionItemReplacement = async (itemId: string) => {
