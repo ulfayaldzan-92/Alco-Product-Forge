@@ -31,6 +31,7 @@ import { Project, BrandIntelligence, Product, AppState, ProductType } from './ty
 import { INITIAL_PROJECTS } from './data/initialData';
 import { Sidebar } from './components/Sidebar';
 import { desktopDatabase, makeBackup, mergeDatabase, restoreWebDatabase, type ForgeBackup } from './lib/forgeBackup';
+import type { DesktopProductOutputSaver } from './lib/desktopProductExport';
 import { OfferHandoffReview } from './components/OfferHandoffReview';
 import { readOfferHandoff, matchOffer, type OfferPreview } from './lib/offerHandoff';
 import { ProjectSelector } from './components/ProjectSelector';
@@ -171,6 +172,7 @@ export default function App() {
   const [retryStorage, setRetryStorage] = useState(0);
   const savedDesktopState = React.useRef('');
   const pendingDesktopWrites = React.useRef(0);
+  const pendingDesktopSavePromise = React.useRef<Promise<void>>(Promise.resolve());
   const projectOutputBusy = React.useRef(false);
   const [lastVerifiedDesktopState, setLastVerifiedDesktopState] = useState('');
   const [restoringDesktop, setRestoringDesktop] = useState(false);
@@ -361,13 +363,14 @@ export default function App() {
     }
     let current = true;
     pendingDesktopWrites.current += 1;
-    desktopDatabase.saveDatabase(data).then(() => {
+    const writePromise = desktopDatabase.saveDatabase(data).then(() => {
       savedDesktopState.current = raw;
       setLastVerifiedDesktopState(raw);
       if (current) setStorageError('');
     }).catch(error => {
       if (current) setStorageError(String(error.message || error));
     }).finally(() => { pendingDesktopWrites.current -= 1; });
+    pendingDesktopSavePromise.current = writePromise;
     return () => { current = false; };
   }, [projects, products, isHydrated, retryStorage, restoringDesktop]);
 
@@ -892,6 +895,84 @@ export default function App() {
     }
   };
 
+  const saveDesktopProductOutput: DesktopProductOutputSaver = async (snapshot, payload) => {
+    const output = desktopDatabase;
+    if (!output?.saveProjectOutputFile) {
+      throw new Error('Mekanisme penyimpanan file desktop belum tersedia.');
+    }
+    if (projectOutputBusy.current || latestProductionState.current.restoringDesktop || productionWriteBlocked()) {
+      throw new Error('Tunggu hingga proses penyimpanan atau produksi aktif selesai.');
+    }
+    projectOutputBusy.current = true;
+    try {
+      if (pendingDesktopWrites.current > 0) {
+        await pendingDesktopSavePromise.current;
+      }
+      const state = latestProductionState.current;
+      if (pendingDesktopWrites.current > 0 || state.restoringDesktop) {
+        throw new Error('Database proyek masih menyimpan perubahan. Coba kembali.');
+      }
+      const currentSnapshot = makeBackup(state.projects, state.products);
+      if (savedDesktopState.current !== JSON.stringify(currentSnapshot)) {
+        throw new Error('Database proyek belum tersimpan terverifikasi.');
+      }
+      const targetProject = currentSnapshot.projects.find(p => p.id === snapshot.projectId);
+      if (!targetProject) {
+        throw new Error('Proyek sumber ekspor tidak ditemukan di database.');
+      }
+      if (
+        snapshot.ecosystemProjectId &&
+        targetProject.ecosystemProjectId?.toLowerCase() !== snapshot.ecosystemProjectId.toLowerCase()
+      ) {
+        throw new Error('Identitas ekosistem proyek berubah selama ekspor.');
+      }
+
+      let workingBackup = currentSnapshot;
+      let workingProject = targetProject;
+      const persistProjectPatch = async (patch: Partial<Pick<Project, 'ecosystemProjectId' | 'projectOutputBinding'>>) => {
+        const next = makeBackup(
+          workingBackup.projects.map(p => p.id === snapshot.projectId ? { ...p, ...patch } : p),
+          workingBackup.products
+        );
+        const saved = await output.saveDatabase(next);
+        const expected = next.projects.find(p => p.id === snapshot.projectId);
+        const actual = saved.projects.find(p => p.id === snapshot.projectId);
+        if (!expected || JSON.stringify(actual) !== JSON.stringify(expected)) {
+          throw new Error('Metadata folder proyek gagal diverifikasi.');
+        }
+        workingBackup = saved;
+        workingProject = actual!;
+        savedDesktopState.current = JSON.stringify(saved);
+        setLastVerifiedDesktopState(savedDesktopState.current);
+        setProjects(rows => rows.map(p => p.id === snapshot.projectId ? { ...p, ...patch } : p));
+      };
+
+      if (workingProject.ecosystemProjectId === undefined && workingProject.projectOutputBinding === undefined) {
+        if (workingProject.sourceCreativeProjectId) {
+          throw new Error('HOLD: Proyek ACS legacy menunggu identitas ekosistem yang terverifikasi.');
+        }
+        await persistProjectPatch({ ecosystemProjectId: crypto.randomUUID() });
+      }
+
+      const savedFile = await output.saveProjectOutputFile({
+        projectId: snapshot.projectId,
+        category: 'Produk',
+        filename: payload.filename,
+        bytes: payload.bytes,
+        expectedEcosystemProjectId: workingProject.ecosystemProjectId,
+        expectedBinding: workingProject.projectOutputBinding,
+      });
+
+      if (savedFile.binding && savedFile.binding !== workingProject.projectOutputBinding) {
+        await persistProjectPatch({ projectOutputBinding: savedFile.binding });
+      }
+
+      return savedFile;
+    } finally {
+      projectOutputBusy.current = false;
+    }
+  };
+
   if (!isHydrated) return <main className="p-6" role="status">
     {storageError || 'Memuat database Product Forge…'}
     {storageError && <button className="ml-2 underline" onClick={() => window.location.reload()}>Coba lagi</button>}
@@ -1151,6 +1232,7 @@ export default function App() {
                       onOpenReportModal={selectedWork ? () => setShowReportModal(true) : undefined}
                       isProductionBusy={isProductionBusy}
                       onSaveNewProduct={selectedWork ? product => saveProductionProduct(selectedWork, product) : handleSaveProduct}
+                      onSaveDesktopOutput={desktopDatabase ? saveDesktopProductOutput : undefined}
                       showNotification={showNotification}
                       waitWithCountdown={waitWithCountdown}
                       updateApiTimestamp={updateApiTimestamp}
@@ -1190,6 +1272,7 @@ export default function App() {
                       activeProject={activeProject}
                       products={products}
                       onDeleteProduct={handleDeleteProduct}
+                      onSaveDesktopOutput={desktopDatabase ? saveDesktopProductOutput : undefined}
                       showNotification={showNotification}
                     />
                   </motion.div>

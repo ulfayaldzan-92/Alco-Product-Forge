@@ -63,7 +63,11 @@ import {
   generateTemplateXlsx,
   triggerFileDownload,
 } from '../lib/documentExports';
-import { desktopDatabase } from '../lib/forgeBackup';
+import {
+  captureProjectExportSnapshot,
+  deliverProductExport,
+  type DesktopProductOutputSaver,
+} from '../lib/desktopProductExport';
 
 // Helper to get printable product titles from Markdown
 function getProductTitle(markdown: string, fallback: string): string {
@@ -97,6 +101,7 @@ interface ProductGeneratorProps {
   appState: AppState;
   setAppState: React.Dispatch<React.SetStateAction<AppState>>;
   onSaveNewProduct: (product: Product) => void | Promise<void>;
+  onSaveDesktopOutput?: DesktopProductOutputSaver;
   productionItem?: ProductionGeneratorItem;
   onPrepareProduction?: (itemId: string, productType: ProductType) => Promise<{ productId: string }>;
   onConfirmReady?: (itemId: string) => Promise<void>;
@@ -127,6 +132,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
   appState,
   setAppState,
   onSaveNewProduct,
+  onSaveDesktopOutput,
   productionItem,
   onPrepareProduction,
   onConfirmReady,
@@ -556,69 +562,86 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
     }
   };
 
-  const prepareDesktopOutputFolder = () => {
-    if (desktopDatabase?.resolveProjectOutput && activeProject.ecosystemProjectId) {
-      void desktopDatabase.resolveProjectOutput(activeProject.id, 'Produk').catch(() => undefined);
-    }
-  };
-
   const handleDownloadPDF = async () => {
     if (!generatedProduct) return;
-    setAppState(prev => ({ ...prev, isDownloadingPDF: true }));
-    showNotification('Mempersiapkan layout PDF profesional...', 'info');
+    const projectSnapshot = captureProjectExportSnapshot(activeProject);
+    const productSnapshot = generatedProduct;
+    const brandName = activeProject.brandIntelligence.brand_name;
+    const niche = activeProject.brandIntelligence.niche;
+    const watermark = pdfWatermark;
 
+    setAppState(prev => ({ ...prev, isDownloadingPDF: true }));
     try {
-      prepareDesktopOutputFolder();
-      const result = await generateProductPdf({
-        product: generatedProduct,
-        brandName: activeProject.brandIntelligence.brand_name,
-        niche: activeProject.brandIntelligence.niche,
-        watermark: pdfWatermark,
+      await deliverProductExport({
+        projectSnapshot,
+        formatLabel: 'PDF',
+        buildPayload: async () => {
+          const result = await generateProductPdf({
+            product: productSnapshot,
+            brandName,
+            niche,
+            watermark,
+          });
+          return {
+            bytes: result.bytes,
+            filename: result.filename,
+            mimeType: 'application/pdf',
+          };
+        },
+        saveToDesktop: onSaveDesktopOutput,
+        triggerBrowserDownload: triggerFileDownload,
+        showNotification,
       });
-      triggerFileDownload({
-        bytes: result.bytes,
-        filename: result.filename,
-        mimeType: 'application/pdf',
-      });
-      showNotification(`PDF "${result.filename}" berhasil diunduh!`, 'success');
-    } catch (err) {
-      console.error(err);
-      showNotification('Gagal mengekspor PDF.', 'error');
     } finally {
       setAppState(prev => ({ ...prev, isDownloadingPDF: false }));
     }
   };
 
-  const handleDownloadPromptTxt = () => {
+  const handleDownloadPromptTxt = async () => {
     if (!generatedProduct) return;
+    const projectSnapshot = captureProjectExportSnapshot(activeProject);
+    const productSnapshot = generatedProduct;
+    const brandName = activeProject.brandIntelligence.brand_name;
+
+    setActionBusy(true);
     try {
-      prepareDesktopOutputFolder();
-      const payload = generatePromptPackText({
-        product: generatedProduct,
-        brandName: activeProject.brandIntelligence.brand_name,
+      await deliverProductExport({
+        projectSnapshot,
+        formatLabel: 'Prompt (.txt)',
+        buildPayload: () =>
+          generatePromptPackText({
+            product: productSnapshot,
+            brandName,
+          }),
+        saveToDesktop: onSaveDesktopOutput,
+        triggerBrowserDownload: triggerFileDownload,
+        showNotification,
       });
-      triggerFileDownload(payload);
-      showNotification(`Prompt teks "${payload.filename}" berhasil diunduh!`, 'success');
-    } catch (err) {
-      console.error(err);
-      showNotification('Gagal mengekspor file teks prompt.', 'error');
+    } finally {
+      setActionBusy(false);
     }
   };
 
   const handleDownloadTemplateXlsx = async () => {
     if (!generatedProduct) return;
+    const projectSnapshot = captureProjectExportSnapshot(activeProject);
+    const productSnapshot = generatedProduct;
+    const brandName = activeProject.brandIntelligence.brand_name;
+
     setActionBusy(true);
     try {
-      prepareDesktopOutputFolder();
-      const payload = await generateTemplateXlsx({
-        product: generatedProduct,
-        brandName: activeProject.brandIntelligence.brand_name,
+      await deliverProductExport({
+        projectSnapshot,
+        formatLabel: 'XLSX',
+        buildPayload: () =>
+          generateTemplateXlsx({
+            product: productSnapshot,
+            brandName,
+          }),
+        saveToDesktop: onSaveDesktopOutput,
+        triggerBrowserDownload: triggerFileDownload,
+        showNotification,
       });
-      triggerFileDownload(payload);
-      showNotification(`Workbook XLSX "${payload.filename}" berhasil diunduh!`, 'success');
-    } catch (err) {
-      console.error(err);
-      showNotification('Gagal mengekspor XLSX.', 'error');
     } finally {
       setActionBusy(false);
     }
@@ -626,18 +649,24 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
 
   const handleDownloadTemplateDocx = async () => {
     if (!generatedProduct) return;
+    const projectSnapshot = captureProjectExportSnapshot(activeProject);
+    const productSnapshot = generatedProduct;
+    const brandName = activeProject.brandIntelligence.brand_name;
+
     setActionBusy(true);
     try {
-      prepareDesktopOutputFolder();
-      const payload = await generateProductDocx({
-        product: generatedProduct,
-        brandName: activeProject.brandIntelligence.brand_name,
+      await deliverProductExport({
+        projectSnapshot,
+        formatLabel: 'DOCX',
+        buildPayload: () =>
+          generateProductDocx({
+            product: productSnapshot,
+            brandName,
+          }),
+        saveToDesktop: onSaveDesktopOutput,
+        triggerBrowserDownload: triggerFileDownload,
+        showNotification,
       });
-      triggerFileDownload(payload);
-      showNotification(`Dokumen DOCX "${payload.filename}" berhasil diunduh!`, 'success');
-    } catch (err) {
-      console.error(err);
-      showNotification('Gagal mengekspor DOCX.', 'error');
     } finally {
       setActionBusy(false);
     }
@@ -1467,7 +1496,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                       <button
                         onClick={handleDownloadPromptTxt}
                         disabled={isGeneratingAny}
-                        className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--surface2)] text-[var(--text)] hover:bg-[var(--surface3)] border border-[var(--border)] rounded-lg text-xs font-semibold cursor-pointer"
+                        className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--surface2)] text-[var(--text)] hover:bg-[var(--surface3)] disabled:opacity-50 border border-[var(--border)] rounded-lg text-xs font-semibold cursor-pointer disabled:cursor-not-allowed"
                         title="Unduh kumpulan prompt siap salin (.txt)"
                       >
                         <Download className="w-3.5 h-3.5 text-[var(--accent)]" />

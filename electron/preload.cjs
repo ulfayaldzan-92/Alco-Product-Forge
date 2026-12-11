@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('alcoProductForge', {
   saveDatabase: (data) => ipcRenderer.invoke('forge:database-save', data),
   backupFolder: (action) => ipcRenderer.invoke('forge:backup-folder', action),
   resolveProjectOutput: (projectId, category) => ipcRenderer.invoke('forge-project-output', projectId, 'resolve', category),
+  saveProjectOutputFile: (request) => ipcRenderer.invoke('forge-project-output:save', request),
   openProjectOutput: projectId => ipcRenderer.invoke('forge-project-output', projectId, 'open'),
   saveBackup: (kind, projectId) => ipcRenderer.invoke('forge:backup-save', kind, projectId),
   restoreBackup: (expected) => ipcRenderer.invoke('forge:backup-restore', expected),

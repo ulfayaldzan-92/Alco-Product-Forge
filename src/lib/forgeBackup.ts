@@ -12,6 +12,21 @@ type DesktopDatabase = {
   saveDatabase: (data: ForgeBackup) => Promise<ForgeBackup>;
   resolveProjectOutput: (projectId: string, category?: 'Produk' | 'Media Iklan' | 'Media Konten') =>
     Promise<{ location: string; binding: string }>;
+  saveProjectOutputFile?: (request: {
+    projectId: string;
+    category: 'Produk' | 'Media Iklan' | 'Media Konten';
+    filename: string;
+    bytes: Uint8Array;
+    expectedEcosystemProjectId?: string;
+    expectedBinding?: string;
+  }) => Promise<{
+    location: string;
+    directory: string;
+    filename: string;
+    binding: string;
+    bytesWritten: number;
+    sha256: string;
+  }>;
   openProjectOutput: (projectId: string) => Promise<{ location: string; binding: string }>;
   backupFolder: {
     (action: 'inspect'): Promise<{ location: string; state: 'first' | 'missing' | 'ready' }>;

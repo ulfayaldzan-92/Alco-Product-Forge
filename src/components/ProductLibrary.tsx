@@ -35,12 +35,17 @@ import {
   generateTemplateXlsx,
   triggerFileDownload,
 } from '../lib/documentExports';
-import { desktopDatabase } from '../lib/forgeBackup';
+import {
+  captureProjectExportSnapshot,
+  deliverProductExport,
+  type DesktopProductOutputSaver,
+} from '../lib/desktopProductExport';
 
 interface ProductLibraryProps {
   activeProject: Project;
   products: Product[];
   onDeleteProduct: (id: string) => void;
+  onSaveDesktopOutput?: DesktopProductOutputSaver;
   showNotification: (msg: string, type: 'success' | 'error' | 'info') => void;
 }
 
@@ -59,6 +64,7 @@ export const ProductLibrary: React.FC<ProductLibraryProps> = ({
   activeProject,
   products,
   onDeleteProduct,
+  onSaveDesktopOutput,
   showNotification
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
@@ -77,82 +83,102 @@ export const ProductLibrary: React.FC<ProductLibraryProps> = ({
 
   const [exportingLibrary, setExportingLibrary] = useState(false);
 
-  const prepareDesktopOutputFolder = () => {
-    if (desktopDatabase?.resolveProjectOutput && activeProject.ecosystemProjectId) {
-      void desktopDatabase.resolveProjectOutput(activeProject.id, 'Produk').catch(() => undefined);
-    }
-  };
-
   const handleDownloadPDF = async (product: Product) => {
+    const projectSnapshot = captureProjectExportSnapshot(activeProject);
+    const brandName = activeProject.brandIntelligence.brand_name;
+    const niche = activeProject.brandIntelligence.niche;
+
     setExportingLibrary(true);
     try {
-      prepareDesktopOutputFolder();
-      const result = await generateProductPdf({
-        product,
-        brandName: activeProject.brandIntelligence.brand_name,
-        niche: activeProject.brandIntelligence.niche,
-        watermark: '',
+      await deliverProductExport({
+        projectSnapshot,
+        formatLabel: 'PDF',
+        buildPayload: async () => {
+          const result = await generateProductPdf({
+            product,
+            brandName,
+            niche,
+            watermark: '',
+          });
+          return {
+            bytes: result.bytes,
+            filename: result.filename,
+            mimeType: 'application/pdf',
+          };
+        },
+        saveToDesktop: onSaveDesktopOutput,
+        triggerBrowserDownload: triggerFileDownload,
+        showNotification,
       });
-      triggerFileDownload({
-        bytes: result.bytes,
-        filename: result.filename,
-        mimeType: 'application/pdf',
-      });
-      showNotification(`PDF "${result.filename}" berhasil diunduh!`, 'success');
-    } catch (e) {
-      console.error(e);
-      showNotification('Gagal mengunduh PDF arsip.', 'error');
     } finally {
       setExportingLibrary(false);
     }
   };
 
-  const handleDownloadPromptTxt = (product: Product) => {
+  const handleDownloadPromptTxt = async (product: Product) => {
+    const projectSnapshot = captureProjectExportSnapshot(activeProject);
+    const brandName = activeProject.brandIntelligence.brand_name;
+
+    setExportingLibrary(true);
     try {
-      prepareDesktopOutputFolder();
-      const payload = generatePromptPackText({
-        product,
-        brandName: activeProject.brandIntelligence.brand_name,
+      await deliverProductExport({
+        projectSnapshot,
+        formatLabel: 'Prompt (.txt)',
+        buildPayload: () =>
+          generatePromptPackText({
+            product,
+            brandName,
+          }),
+        saveToDesktop: onSaveDesktopOutput,
+        triggerBrowserDownload: triggerFileDownload,
+        showNotification,
       });
-      triggerFileDownload(payload);
-      showNotification(`Prompt teks "${payload.filename}" berhasil diunduh!`, 'success');
-    } catch (e) {
-      console.error(e);
-      showNotification('Gagal mengunduh file teks prompt.', 'error');
+    } finally {
+      setExportingLibrary(false);
     }
   };
 
   const handleDownloadTemplateXlsx = async (product: Product) => {
+    const projectSnapshot = captureProjectExportSnapshot(activeProject);
+    const brandName = activeProject.brandIntelligence.brand_name;
+
     setExportingLibrary(true);
     try {
-      prepareDesktopOutputFolder();
-      const payload = await generateTemplateXlsx({
-        product,
-        brandName: activeProject.brandIntelligence.brand_name,
+      await deliverProductExport({
+        projectSnapshot,
+        formatLabel: 'XLSX',
+        buildPayload: () =>
+          generateTemplateXlsx({
+            product,
+            brandName,
+          }),
+        saveToDesktop: onSaveDesktopOutput,
+        triggerBrowserDownload: triggerFileDownload,
+        showNotification,
       });
-      triggerFileDownload(payload);
-      showNotification(`Workbook XLSX "${payload.filename}" berhasil diunduh!`, 'success');
-    } catch (e) {
-      console.error(e);
-      showNotification('Gagal mengunduh XLSX arsip.', 'error');
     } finally {
       setExportingLibrary(false);
     }
   };
 
   const handleDownloadTemplateDocx = async (product: Product) => {
+    const projectSnapshot = captureProjectExportSnapshot(activeProject);
+    const brandName = activeProject.brandIntelligence.brand_name;
+
     setExportingLibrary(true);
     try {
-      prepareDesktopOutputFolder();
-      const payload = await generateProductDocx({
-        product,
-        brandName: activeProject.brandIntelligence.brand_name,
+      await deliverProductExport({
+        projectSnapshot,
+        formatLabel: 'DOCX',
+        buildPayload: () =>
+          generateProductDocx({
+            product,
+            brandName,
+          }),
+        saveToDesktop: onSaveDesktopOutput,
+        triggerBrowserDownload: triggerFileDownload,
+        showNotification,
       });
-      triggerFileDownload(payload);
-      showNotification(`Dokumen DOCX "${payload.filename}" berhasil diunduh!`, 'success');
-    } catch (e) {
-      console.error(e);
-      showNotification('Gagal mengunduh DOCX arsip.', 'error');
     } finally {
       setExportingLibrary(false);
     }
@@ -320,8 +346,9 @@ export const ProductLibrary: React.FC<ProductLibraryProps> = ({
 
                   {selectedProduct.type === 'prompt-pack' && (
                     <button
-                      onClick={() => handleDownloadPromptTxt(selectedProduct)}
-                      className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--surface2)] text-[var(--text)] hover:bg-[var(--surface3)] border border-[var(--border)] rounded-lg text-xs font-semibold cursor-pointer"
+                      onClick={() => void handleDownloadPromptTxt(selectedProduct)}
+                      disabled={exportingLibrary}
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--surface2)] text-[var(--text)] hover:bg-[var(--surface3)] border border-[var(--border)] rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
                     >
                       <Download className="w-3.5 h-3.5 text-[var(--accent)]" />
                       Unduh Prompt (.txt)

@@ -9,7 +9,12 @@ const { execSync } = require('child_process');
 const { createDatabase } = require('./forgeDatabase.cjs');
 const { discoverLegacy } = require('./forgeLegacyStorage.cjs');
 const { createLocalBackup } = require('./forgeLocalBackup.cjs');
-const { createProjectOutput, registerProjectOutput } = require('./projectOutput.cjs');
+const {
+  createProjectOutput,
+  createProjectOutputWriter,
+  registerProjectOutput,
+  registerProjectOutputSave,
+} = require('./projectOutput.cjs');
 let staticServer = null;
 let mainWindow;
 let mainOrigin;
@@ -28,11 +33,22 @@ ipcMain.handle('forge:database-load', (event) => {
   authorizeStorage(event);
   return database.load(() => discoverLegacy(BrowserWindow, event.sender.session, mainOrigin));
 });
+const resolveProjectOutputDir = createProjectOutput({ documents: () => app.getPath('documents') });
+const saveProjectOutputFile = createProjectOutputWriter({
+  documents: () => app.getPath('documents'),
+  resolve: resolveProjectOutputDir,
+});
+const readProjectForOutput = async id => (await database.load(async () => []))?.projects.find(project => project.id === id);
 registerProjectOutput({
   ipcMain, channel: 'forge-project-output', authorize: authorizeStorage,
-  readProject: async id => (await database.load(async () => []))?.projects.find(project => project.id === id),
-  resolve: createProjectOutput({ documents: () => app.getPath('documents') }),
+  readProject: readProjectForOutput,
+  resolve: resolveProjectOutputDir,
   openPath: location => shell.openPath(location),
+});
+registerProjectOutputSave({
+  ipcMain, channel: 'forge-project-output:save', authorize: authorizeStorage,
+  readProject: readProjectForOutput,
+  saveFile: saveProjectOutputFile,
 });
 ipcMain.handle('forge:database-save', (event, data) => {
   authorizeStorage(event);

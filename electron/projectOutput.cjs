@@ -210,6 +210,130 @@ function createProjectOutput({ documents, io = fs }) {
   };
 }
 
+const allowedOutputExtensions = new Set(['.pdf', '.xlsx', '.docx', '.txt']);
+const maxOutputBytes = 64 * 1024 * 1024;
+
+function normalizeOutputBytes(rawBytes) {
+  let buf;
+  if (Buffer.isBuffer(rawBytes)) {
+    buf = rawBytes;
+  } else if (rawBytes instanceof ArrayBuffer) {
+    buf = Buffer.from(rawBytes);
+  } else if (ArrayBuffer.isView(rawBytes)) {
+    buf = Buffer.from(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength);
+  } else {
+    throw hold('Data file ekspor tidak valid.');
+  }
+  if (buf.byteLength === 0 || buf.byteLength > maxOutputBytes) {
+    throw hold('Ukuran file ekspor kosong atau melebihi batas 64 MiB.');
+  }
+  return buf;
+}
+
+function validateOutputFilename(filename) {
+  if (!validName(filename) || filename.startsWith('.')) {
+    throw hold('Nama file ekspor tidak valid.');
+  }
+  const ext = path.extname(filename).toLowerCase();
+  if (!allowedOutputExtensions.has(ext)) {
+    throw hold(`Ekstensi file ekspor "${ext || '(tanpa ekstensi)'}" tidak diizinkan.`);
+  }
+  const stem = path.basename(filename, ext);
+  if (!stem || !validName(stem + ext)) {
+    throw hold('Nama dasar file ekspor tidak valid.');
+  }
+  return { stem, ext };
+}
+
+function createProjectOutputWriter({ documents, resolve, io = fs }) {
+  const resolveFn = resolve || createProjectOutput({ documents, io });
+  return async function saveFile(project, { category = 'Produk', filename, bytes, expectedEcosystemProjectId, expectedBinding } = {}) {
+    if (!categories.has(category)) throw hold('Kategori output tidak valid.');
+    if (expectedEcosystemProjectId !== undefined) {
+      if (typeof expectedEcosystemProjectId !== 'string' || !uuid.test(expectedEcosystemProjectId) ||
+          typeof project?.ecosystemProjectId !== 'string' ||
+          project.ecosystemProjectId.toLowerCase() !== expectedEcosystemProjectId.toLowerCase()) {
+        throw hold('Identitas ekosistem proyek berubah sebelum file disimpan.');
+      }
+    }
+    if (expectedBinding !== undefined && project?.projectOutputBinding !== undefined &&
+        !samePath(String(project.projectOutputBinding), String(expectedBinding))) {
+      throw hold('Binding folder proyek berubah sebelum file disimpan.');
+    }
+
+    const payloadBuffer = normalizeOutputBytes(bytes);
+    const { stem, ext } = validateOutputFilename(filename);
+
+    const resolved = await resolveFn(project, { category, openOnly: false });
+    const categoryDir = await io.realpath(resolved.location);
+    const dirStat = await statIfPresent(categoryDir, io);
+    if (!dirStat || !dirStat.isDirectory() || dirStat.isSymbolicLink() || !samePath(categoryDir, resolved.location)) {
+      throw hold('Folder tujuan output proyek tidak valid atau dialihkan.');
+    }
+
+    const expectedSha256 = createHash('sha256').update(payloadBuffer).digest('hex');
+
+    for (let attempt = 0; attempt < 500; attempt++) {
+      const candidateName = attempt === 0 ? `${stem}${ext}` : `${stem} (${attempt + 1})${ext}`;
+      if (!validName(candidateName)) throw hold('Nama file tujuan tidak valid.');
+      const targetPath = path.join(categoryDir, candidateName);
+      const resolvedTarget = path.resolve(targetPath);
+      if (!resolvedTarget.startsWith(`${categoryDir}${path.sep}`)) {
+        throw hold('Lokasi penyimpanan keluar dari folder kategori proyek.');
+      }
+      if (await statIfPresent(targetPath, io)) {
+        continue;
+      }
+
+      const tempName = `.alco-output-${randomUUID()}.tmp`;
+      const tempPath = path.join(categoryDir, tempName);
+      const tempHandle = await io.open(tempPath, 'wx');
+      let linked = false;
+      try {
+        try {
+          await tempHandle.writeFile(payloadBuffer);
+          await tempHandle.sync();
+        } finally {
+          await tempHandle.close();
+        }
+        try {
+          await io.link(tempPath, targetPath);
+          linked = true;
+        } catch (error) {
+          if (error.code === 'EEXIST') continue;
+          throw error;
+        }
+      } finally {
+        try { await io.unlink(tempPath); } catch { /* ignore cleanup miss */ }
+      }
+
+      if (!linked) continue;
+
+      const savedStat = await statIfPresent(targetPath, io);
+      if (!savedStat || !savedStat.isFile() || savedStat.isSymbolicLink() ||
+          !samePath(await io.realpath(targetPath), targetPath)) {
+        throw hold('File hasil ekspor gagal diverifikasi pada disk.');
+      }
+      const readBack = await io.readFile(targetPath);
+      const actualSha256 = createHash('sha256').update(readBack).digest('hex');
+      if (readBack.byteLength !== payloadBuffer.byteLength || actualSha256 !== expectedSha256) {
+        throw hold('Verifikasi isi file ekspor gagal setelah penulisan.');
+      }
+
+      return {
+        location: targetPath,
+        directory: categoryDir,
+        filename: candidateName,
+        binding: resolved.binding,
+        bytesWritten: readBack.byteLength,
+        sha256: actualSha256,
+      };
+    }
+
+    throw hold('Terlalu banyak file duplikat pada folder tujuan.');
+  };
+}
+
 function registerProjectOutput({ ipcMain, channel, authorize, readProject, resolve, openPath }) {
   ipcMain.handle(channel, async (event, projectId, action, category) => {
     authorize(event);
@@ -229,4 +353,42 @@ function registerProjectOutput({ ipcMain, channel, authorize, readProject, resol
   });
 }
 
-module.exports = { createProjectOutput, registerProjectOutput };
+function registerProjectOutputSave({ ipcMain, channel, authorize, readProject, saveFile }) {
+  ipcMain.handle(channel, async (event, request) => {
+    authorize(event);
+    const projectId = request?.projectId;
+    const category = request?.category;
+    const filename = request?.filename;
+    const bytes = request?.bytes;
+    const expectedEcosystemProjectId = request?.expectedEcosystemProjectId;
+    const expectedBinding = request?.expectedBinding;
+
+    if (typeof projectId !== 'string' || !projectId.trim() || projectId === '.' || projectId === '..' || projectId.length > 256 ||
+        /[\/\\\x00-\x1f]/.test(projectId) || !categories.has(category)) {
+      throw hold('Permintaan penyimpanan output proyek tidak valid.');
+    }
+    if (typeof expectedEcosystemProjectId !== 'string' || !uuid.test(expectedEcosystemProjectId)) {
+      throw hold('Identitas ekosistem proyek wajib disertakan sebelum menyimpan file.');
+    }
+
+    const project = await readProject(projectId);
+    if (!project) throw hold('Proyek tidak ditemukan di database.');
+    authorize(event);
+    const saved = await saveFile(project, {
+      category,
+      filename,
+      bytes,
+      expectedEcosystemProjectId,
+      expectedBinding,
+    });
+    authorize(event);
+    return saved;
+  });
+}
+
+module.exports = {
+  createProjectOutput,
+  createProjectOutputWriter,
+  registerProjectOutput,
+  registerProjectOutputSave,
+};
