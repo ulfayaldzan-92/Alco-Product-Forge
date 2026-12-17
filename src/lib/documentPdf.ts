@@ -297,35 +297,64 @@ function wrapInlineNodes(
     currentWidth = 0;
   };
 
-  for (const rawToken of rawTokens) {
-    if (rawToken.isBreak) {
+  const measureToken = (token: InlineRunToken) => {
+    applyPdfFontStyle(pdf, fontsReady, token);
+    return pdf.getTextWidth(token.text) + (token.mono && !token.isWhitespace ? 1.2 : 0);
+  };
+
+  for (let index = 0; index < rawTokens.length;) {
+    const first = rawTokens[index++];
+    if (first.isBreak) {
       pushCurrentLine();
       continue;
     }
 
-    if (rawToken.isWhitespace && currentTokens.length === 0) {
+    if (first.isWhitespace) {
+      if (currentTokens.length > 0) {
+        currentTokens.push(first);
+        currentWidth += measureToken(first);
+      }
       continue;
     }
 
-    const pieces = rawToken.isWhitespace
-      ? [rawToken]
-      : splitWordToFit(pdf, fontsReady, rawToken, Math.max(12, maxWidthMm -
-        (justifyBody && rawToken.mono ? 1.2 : 0)));
-
-    for (const token of pieces) {
-      applyPdfFontStyle(pdf, fontsReady, token);
-      const tokenWidth = pdf.getTextWidth(token.text) + (token.mono && !token.isWhitespace ? 1.2 : 0);
-
-      if (currentTokens.length > 0 && currentWidth + tokenWidth > maxWidthMm && !token.isWhitespace) {
-        pushCurrentLine(true);
-      }
-      if (token.isWhitespace && currentTokens.length === 0) {
-        continue;
-      }
-
-      currentTokens.push(token);
-      currentWidth += tokenWidth;
+    // Source whitespace and hard breaks separate words. Style changes only
+    // create separate drawing runs inside the same word.
+    const word = [first];
+    while (index < rawTokens.length && !rawTokens[index].isWhitespace && !rawTokens[index].isBreak) {
+      word.push(rawTokens[index++]);
     }
+    const wordWidth = word.reduce((width, token) => width + measureToken(token), 0);
+    if (currentTokens.length > 0 && currentWidth + wordWidth > maxWidthMm) {
+      pushCurrentLine(true);
+    }
+    if (wordWidth <= maxWidthMm) {
+      currentTokens.push(...word);
+      currentWidth += wordWidth;
+      continue;
+    }
+
+    // Overlong words still split. Keep a separate punctuation suffix with
+    // the final chunk of the preceding run.
+    let suffixStart = word.length;
+    while (suffixStart > 1 && /^[).,;:?!]+$/.test(word[suffixStart - 1].text)) suffixStart--;
+    const suffix = word.slice(suffixStart);
+    const suffixWidth = suffix.reduce((width, token) => width + measureToken(token), 0);
+    for (const [partIndex, part] of word.slice(0, suffixStart).entries()) {
+      const reserve = partIndex === suffixStart - 1 ? suffixWidth : 0;
+      const pieces = splitWordToFit(pdf, fontsReady, part, Math.max(12, maxWidthMm - reserve -
+        (justifyBody && part.mono ? 1.2 : 0)));
+      for (const [pieceIndex, token] of pieces.entries()) {
+        const tokenWidth = measureToken(token);
+        const tailWidth = pieceIndex === pieces.length - 1 ? reserve : 0;
+        if (currentTokens.length > 0 && currentWidth + tokenWidth + tailWidth > maxWidthMm) {
+          pushCurrentLine(true);
+        }
+        currentTokens.push(token);
+        currentWidth += tokenWidth;
+      }
+    }
+    currentTokens.push(...suffix);
+    currentWidth += suffixWidth;
   }
 
   if (currentTokens.length > 0 || lines.length === 0) {

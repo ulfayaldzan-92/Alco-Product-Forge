@@ -597,3 +597,35 @@ test('justification fills A4 ebook body lines with bounded spacing and keeps fin
     assert.equal(fonts[2], words[0].font);
   }
 });
+
+test('PDF wrapping preserves inline punctuation across style boundaries', async () => {
+  const prefix = 'kata '.repeat(12) + 'i'.repeat(21) + ' ';
+  const content = [
+    prefix + '**(Mirror Neurons**).',
+    prefix + '*Miring*, [Tautan](https://example.com); `Kode`: **Tebal**? *Selesai*!',
+    '**' + 'W'.repeat(90) + '**.',
+  ].join('\n\n');
+  const product = makeProduct({ type: 'ebook', title: 'Fixture Tanda Baca', content });
+  const result = await generateProductPdf({ product, brandName: '' });
+  const runs = [];
+  extractFixturePdfPages(result.bytes, run => runs.push(run));
+  for (const [word, punctuation] of [
+    ['Neurons', ').'], ['Miring', ','], ['Tautan', ';'],
+    ['Kode', ':'], ['Tebal', '?'], ['Selesai', '!'],
+  ]) {
+    const index = runs.findIndex(run => run.text === word);
+    assert.ok(index >= 0, word);
+    assert.equal(runs[index + 1].text, punctuation);
+    assert.equal(runs[index + 1].y, runs[index].y, `${word}${punctuation}`);
+  }
+  const mirror = runs.find(run => run.text === '(Mirror');
+  const neurons = runs.find(run => run.text === 'Neurons');
+  assert.ok(neurons.y < mirror.y, 'Actual whitespace remains a wrap opportunity');
+  assert.notEqual(neurons.font, runs.find(run => run.text === ').').font, 'Bold and normal runs keep their fonts');
+  const chunks = runs.filter(run => /^W+$/.test(run.text));
+  assert.equal(chunks.map(run => run.text).join('').length, 90);
+  assert.ok(chunks.length > 1);
+  const end = runs.indexOf(chunks.at(-1));
+  assert.equal(runs[end + 1].text, '.');
+  assert.equal(runs[end + 1].y, runs[end].y);
+});
