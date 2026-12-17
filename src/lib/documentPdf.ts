@@ -479,7 +479,11 @@ export async function generateProductPdf({
   niche,
   watermark = '',
 }: PdfExportOptions): Promise<PdfBuildResult> {
-  await ensurePdfFontsLoaded();
+  try {
+    await ensurePdfFontsLoaded();
+  } catch (error) {
+    console.warn('Gagal memuat font PDF kustom. Ekspor akan menggunakan font bawaan jika font kustom belum siap.', error);
+  }
 
   const profile: ProductLayoutProfile = getProductLayoutProfile(product.type);
   const docModel = parseDocument(product.content, {
