@@ -400,7 +400,7 @@ function extractFixturePdfPages(bytes, onText) {
   }
 
   return [...objects.values()].filter(object => /\/Type \/Page\b/.test(object))
-    .map(object => {
+    .map((object, pageIndex) => {
       const contents = stream(object.match(/\/Contents (\d+) 0 R/)[1]);
       return [...contents.matchAll(/\bBT\s+([\s\S]*?)\s+ET\b/g)].flatMap(([, text]) => {
         const font = text.match(/\/(F\d+) [\d.]+ Tf/)?.[1];
@@ -409,7 +409,7 @@ function extractFixturePdfPages(bytes, onText) {
           assert.ok(map, 'Embedded font must have a Unicode map');
           const decoded = hex.match(/.{4}/g).map(glyph => map.get(glyph.toLowerCase()) ?? '\uFFFD').join('');
           const position = text.match(/(-?[\d.]+) (-?[\d.]+) Td/);
-          if (position) onText?.({ text: decoded, x: Number(position[1]), y: Number(position[2]), font });
+          if (position) onText?.({ text: decoded, x: Number(position[1]), y: Number(position[2]), font, pageIndex });
           return decoded;
         });
       }).join(' ').replace(/\s+/g, ' ').trim();
@@ -675,4 +675,58 @@ test('A4 ebook uses Lora for measured editorial headings and DejaVu Sans for bod
   assert.ok(Math.abs(headingRuns[adjacent + 1].x - headingRuns[adjacent].x - expectedAdvance) < 0.01);
   const workbook = await generateProductPdf({ product: makeProduct({ type: 'workbook', title, content }), brandName: '' });
   assert.equal(workbook.pdf.getFontList().Lora, undefined);
+});
+
+test('A4 ebook caps partial justification and keeps long links and continued paragraphs inside the margins', async () => {
+  const render = content => generateProductPdf({
+    product: makeProduct({ type: 'ebook', title: 'Fixture Margin', content }),
+    brandName: '',
+  });
+  const { pdf } = await render('Fixture');
+  pdf.setFont('DejaVuSans', 'normal');
+  pdf.setFontSize(10.5);
+  const space = pdf.getTextWidth(' ');
+  const [word, count] = ['kalimat', 'kata', 'naskah'].flatMap(label =>
+    Array.from({ length: 30 }, (_, index) => [label, index + 2])
+  ).find(([label, n]) => {
+    const gap = (n - 1) * space;
+    const remaining = 170 - n * pdf.getTextWidth(label) - gap;
+    return remaining > gap * 0.5 && remaining < 17;
+  }) ?? [];
+  assert.ok(count, 'Fixture requires partial rather than full justification');
+  const url = 'https://example.com/' + 'alamat'.repeat(100);
+  const content = [
+    Array(count).fill(word).join(' ') + ` [${url}](${url})`,
+    '**Tebal** *Miring* ' + Array(1050).fill('lanjut').join(' '),
+    'Pendek sekali.',
+  ].join('\n\n');
+  const result = await render(content);
+  const runs = [];
+  extractFixturePdfPages(result.bytes, run => runs.push(run));
+  const scale = pdf.internal.scaleFactor;
+  const left = 20 * scale;
+  const right = 190 * scale;
+  const partial = runs.filter(run => run.text === word);
+  assert.equal(partial.length, count);
+  assert.equal(new Set(partial.map(run => run.y)).size, 1);
+  const cappedAdvance = (pdf.getTextWidth(word) + space * 1.5) * scale;
+  assert.ok(Math.abs(partial[1].x - partial[0].x - cappedAdvance) < 0.01);
+  assert.ok(partial.at(-1).x + pdf.getTextWidth(word) * scale < right);
+
+  const firstUrl = runs.findIndex(run => run.text.startsWith('https://'));
+  const endUrl = runs.findIndex(run => run.text === 'Tebal');
+  assert.ok(firstUrl > 0 && endUrl > firstUrl);
+  const linkRuns = runs.slice(firstUrl, endUrl);
+  assert.equal(linkRuns.map(run => run.text).join(''), url);
+  const continuation = runs.filter(run => run.text === 'lanjut');
+  assert.equal(continuation.length, 1050);
+  assert.ok(new Set(continuation.map(run => run.pageIndex)).size > 1);
+  const lines = [...Map.groupBy(continuation, run => `${run.pageIndex}:${run.y}`).values()].slice(1);
+  assert.ok(lines.every(line => Math.abs(line[0].x - left) < 0.01));
+  const advance = (pdf.getTextWidth('lanjut') + space) * scale;
+  assert.ok(lines.at(-1).every((run, index) => Math.abs(run.x - left - index * advance) < 0.01));
+  assert.ok(Math.abs(runs.find(run => run.text === 'Pendek').x - left) < 0.01);
+  for (const run of [...partial, ...linkRuns, ...continuation]) {
+    assert.ok(run.x >= left - 0.01 && run.x + pdf.getTextWidth(run.text) * scale <= right + 0.01);
+  }
 });

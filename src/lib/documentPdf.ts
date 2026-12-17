@@ -392,9 +392,11 @@ function drawWrappedLines(
         if (token.isWhitespace && !token.mono) gapWidth += width;
       }
       const remaining = justifyWidth - lineWidth;
-      // Leave sparse lines ragged rather than stretching ordinary spaces by over 50%.
-      if (remaining > 0.05 && gapWidth > 0 && remaining <= gapWidth * 0.5) {
-        gapExpansion = remaining / gapWidth;
+      const maximumExpansion = 0.5;
+      // Nearly full lines can move toward the margin without exceeding the spacing cap.
+      if (remaining > 0.05 && gapWidth > 0 &&
+          (remaining <= gapWidth * maximumExpansion || lineWidth >= justifyWidth * 0.9)) {
+        gapExpansion = Math.min(remaining / gapWidth, maximumExpansion);
       }
     }
     let cursorX = x;
