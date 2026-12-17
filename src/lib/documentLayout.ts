@@ -51,7 +51,6 @@ export interface ProductLayoutProfile {
   bodyFontSizePt: number;
   lineHeightMultiplier: number;
   justifyBody?: boolean;
-  paragraphSpacingMm?: number;
   typography?: typeof PDF_TYPOGRAPHY;
 }
 
@@ -73,8 +72,10 @@ export const PRODUCT_LAYOUT_PROFILES: Record<ProductType, ProductLayoutProfile> 
     bodyFontSizePt: 10.5,
     lineHeightMultiplier: 1.5,
     justifyBody: true,
-    paragraphSpacingMm: 3.0,
-    typography: PDF_TYPOGRAPHY,
+    typography: {
+      ...PDF_TYPOGRAPHY,
+      paragraph: { ...PDF_TYPOGRAPHY.paragraph, afterMm: 3 },
+    },
   },
   workbook: {
     type: 'workbook',

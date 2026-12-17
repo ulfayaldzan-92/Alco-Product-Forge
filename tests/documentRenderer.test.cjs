@@ -30,7 +30,7 @@ const {
   generatePromptPackText,
   generateTemplateXlsx,
 } = require('../src/lib/documentExports.ts');
-const { getProductLayoutProfile } = require('../src/lib/documentLayout.ts');
+const { getProductLayoutProfile, PDF_TYPOGRAPHY } = require('../src/lib/documentLayout.ts');
 
 // Tiny valid 2x2 PNG base64 for image tests
 const TINY_PNG_DATA_URL =
@@ -732,22 +732,24 @@ test('A4 ebook caps partial justification and keeps long links and continued par
   }
 });
 
-test('A4 ebook paragraph spacing refinement applies consistent paragraphSpacingMm from profile', async () => {
-  const profile = getProductLayoutProfile('ebook');
-  assert.equal(profile.paragraphSpacingMm, 3.0);
-  assert.equal(profile.lineHeightMultiplier, 1.5);
-  const content = 'Paragraf pertama ebook A4.\n\nParagraf kedua ebook A4.';
-  const result = await generateProductPdf({
-    product: makeProduct({ type: 'ebook', title: 'Fixture Spacing', content }),
-    brandName: '',
-  });
-  const runs = [];
-  extractFixturePdfPages(result.bytes, run => runs.push(run));
-  const p1 = runs.find(r => r.text === 'pertama');
-  const p2 = runs.find(r => r.text === 'kedua');
-  assert.ok(p1 && p2);
-  const expected = profile.bodyFontSizePt * profile.lineHeightMultiplier + profile.paragraphSpacingMm * result.pdf.internal.scaleFactor;
-  assert.ok(Math.abs(p1.y - p2.y - expected) < 0.01);
+test('paragraph spacing comes from the typography profile and preserves ebook and workbook baselines', async () => {
+  const content = 'Paragraf pertama.\n\nParagraf kedua.';
+  for (const [type, spacingMm] of [['ebook', 3], ['workbook', 2.2]]) {
+    const profile = getProductLayoutProfile(type);
+    assert.equal((profile.typography ?? PDF_TYPOGRAPHY).paragraph.afterMm, spacingMm);
+    const result = await generateProductPdf({
+      product: makeProduct({ type, title: 'Fixture Spacing', content }),
+      brandName: '',
+    });
+    const runs = [];
+    extractFixturePdfPages(result.bytes, run => runs.push(run));
+    const first = runs.find(run => run.text === 'Paragraf');
+    const second = runs.findLast(run => run.text === 'Paragraf');
+    assert.ok(first && second && first !== second);
+    assert.equal(first.pageIndex, second.pageIndex);
+    const expected = profile.bodyFontSizePt * profile.lineHeightMultiplier + spacingMm * result.pdf.internal.scaleFactor;
+    assert.ok(Math.abs(first.y - second.y - expected) < 0.01, type);
+  }
 });
 
 test('A4 heading depth, lists, quotes, table, worksheet, and code use the profile rhythm', async () => {
@@ -793,7 +795,7 @@ test('A4 heading depth, lists, quotes, table, worksheet, and code use the profil
     if (depth >= 3) {
       const previous = get(`After${depth - 1}`);
       delta(previous, heading, profile.bodyFontSizePt * profile.lineHeightMultiplier +
-        (profile.paragraphSpacingMm + typography.heading.minorBeforeMm) * scale);
+        (typography.paragraph.afterMm + typography.heading.minorBeforeMm) * scale);
     }
   }
   delta(get('ListFirst'), get('ListSecond'), profile.bodyFontSizePt * profile.lineHeightMultiplier +
