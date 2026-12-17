@@ -5,6 +5,35 @@
 
 import type { ProductType } from '../types';
 
+export const PDF_TYPOGRAPHY = {
+  paragraph: { afterMm: 2.2, maximumSpaceExpansion: 0.5, minimumFillForPartialJustify: 0.9 },
+  cover: { imageTitlePt: 22, textTitlePt: 26, imageTitleLineMm: 9.5, textTitleLineMm: 11, imageNichePt: 11, textNichePt: 12 },
+  heading: {
+    sizePt: { 1: 17, 2: 14, 3: 11.5, 4: 10.5, 5: 10, 6: 9.5 },
+    lineHeight: 1.35,
+    majorBeforeMm: 4, minorBeforeMm: 2.5,
+    majorAfterMm: 2.5, minorAfterMm: 1,
+    keepWithNextMm: { heading: 14, table: 24, code: 22, body: 13 },
+  },
+  list: {
+    nestingMm: 6, bulletMarkerMm: 6, orderedMarkerMm: 7.5,
+    paragraphGapMm: 1.2, nestedGapMm: 0.8, itemGapMm: 1.8, checklistItemGapMm: 1.2, afterMm: 1.8,
+  },
+  quote: { sizeReductionPt: 0.5, paragraphGapMm: 1.5, afterMm: 2, minimumSpaceMm: 14 },
+  table: { sizePt: 9.2, denseSizePt: 8.5, cellVerticalMm: 2.2, cellHorizontalMm: 2.5, rowMinMm: 6.5, blankRowMinMm: 8.5, afterMm: 5 },
+  worksheet: { labelPt: 9.5, labelLineMm: 4.5, labelAfterMm: 2, lineGapMm: 7.5, afterMm: 2.5, labelMinimumSpaceMm: 12, lineBottomMm: 1.5 },
+  code: { sizePt: 9, lineMm: 4.3, afterMm: 1.5, blockAfterMm: 2 },
+  supporting: {
+    runningPt: 8, footerPt: 8, coverBadgePt: 10, coverBrandPt: 11,
+    compactBadgePt: 8.5, compactTitlePt: 18, compactNichePt: 9.5,
+    compactBadgeAfterMm: 7, compactTitleLineMm: 7.5, compactNicheLineMm: 4.5, compactGapMm: 2, compactAfterMm: 7,
+    captionPt: 8.5, captionAfterMm: 5, missingImagePt: 9, missingImageAfterMm: 7, imageAfterMm: 4,
+    codeLabelPt: 8.5, codeVariablesPt: 7.5,
+  },
+  divider: { beforeMm: 2, afterMm: 5 },
+  toc: { titlePt: 16, majorPt: 10.5, minorPt: 9.2, titleAfterMm: 4, ruleAfterMm: 9, majorRowMm: 6.8, minorRowMm: 5.5 },
+};
+
 export interface ProductLayoutProfile {
   type: ProductType;
   label: string;
@@ -22,6 +51,8 @@ export interface ProductLayoutProfile {
   bodyFontSizePt: number;
   lineHeightMultiplier: number;
   justifyBody?: boolean;
+  paragraphSpacingMm?: number;
+  typography?: typeof PDF_TYPOGRAPHY;
 }
 
 export const PRODUCT_LAYOUT_PROFILES: Record<ProductType, ProductLayoutProfile> = {
@@ -42,6 +73,8 @@ export const PRODUCT_LAYOUT_PROFILES: Record<ProductType, ProductLayoutProfile> 
     bodyFontSizePt: 10.5,
     lineHeightMultiplier: 1.5,
     justifyBody: true,
+    paragraphSpacingMm: 3.0,
+    typography: PDF_TYPOGRAPHY,
   },
   workbook: {
     type: 'workbook',

@@ -30,6 +30,7 @@ const {
   generatePromptPackText,
   generateTemplateXlsx,
 } = require('../src/lib/documentExports.ts');
+const { getProductLayoutProfile } = require('../src/lib/documentLayout.ts');
 
 // Tiny valid 2x2 PNG base64 for image tests
 const TINY_PNG_DATA_URL =
@@ -403,13 +404,13 @@ function extractFixturePdfPages(bytes, onText) {
     .map((object, pageIndex) => {
       const contents = stream(object.match(/\/Contents (\d+) 0 R/)[1]);
       return [...contents.matchAll(/\bBT\s+([\s\S]*?)\s+ET\b/g)].flatMap(([, text]) => {
-        const font = text.match(/\/(F\d+) [\d.]+ Tf/)?.[1];
+        const [, font, size] = text.match(/\/(F\d+) ([\d.]+) Tf/) ?? [];
         const map = maps.get(font);
         return [...text.matchAll(/<([\da-f]+)> Tj/gi)].map(([, hex]) => {
           assert.ok(map, 'Embedded font must have a Unicode map');
           const decoded = hex.match(/.{4}/g).map(glyph => map.get(glyph.toLowerCase()) ?? '\uFFFD').join('');
           const position = text.match(/(-?[\d.]+) (-?[\d.]+) Td/);
-          if (position) onText?.({ text: decoded, x: Number(position[1]), y: Number(position[2]), font, pageIndex });
+          if (position) onText?.({ text: decoded, x: Number(position[1]), y: Number(position[2]), font, pageIndex, sizePt: Number(size) });
           return decoded;
         });
       }).join(' ').replace(/\s+/g, ' ').trim();
@@ -729,4 +730,128 @@ test('A4 ebook caps partial justification and keeps long links and continued par
   for (const run of [...partial, ...linkRuns, ...continuation]) {
     assert.ok(run.x >= left - 0.01 && run.x + pdf.getTextWidth(run.text) * scale <= right + 0.01);
   }
+});
+
+test('A4 ebook paragraph spacing refinement applies consistent paragraphSpacingMm from profile', async () => {
+  const profile = getProductLayoutProfile('ebook');
+  assert.equal(profile.paragraphSpacingMm, 3.0);
+  assert.equal(profile.lineHeightMultiplier, 1.5);
+  const content = 'Paragraf pertama ebook A4.\n\nParagraf kedua ebook A4.';
+  const result = await generateProductPdf({
+    product: makeProduct({ type: 'ebook', title: 'Fixture Spacing', content }),
+    brandName: '',
+  });
+  const runs = [];
+  extractFixturePdfPages(result.bytes, run => runs.push(run));
+  const p1 = runs.find(r => r.text === 'pertama');
+  const p2 = runs.find(r => r.text === 'kedua');
+  assert.ok(p1 && p2);
+  const expected = profile.bodyFontSizePt * profile.lineHeightMultiplier + profile.paragraphSpacingMm * result.pdf.internal.scaleFactor;
+  assert.ok(Math.abs(p1.y - p2.y - expected) < 0.01);
+});
+
+test('A4 heading depth, lists, quotes, table, worksheet, and code use the profile rhythm', async () => {
+  const profile = getProductLayoutProfile('ebook');
+  const typography = profile.typography;
+  const headings = Array.from({ length: 6 }, (_, index) =>
+    '#'.repeat(index + 1) + ` Depth${index + 1}\n\nAfter${index + 1}`
+  );
+  const content = [
+    ...headings,
+    '- ListFirst\n- ListSecond',
+    '> QuoteFirst\n>\n> QuoteSecond',
+    '| TableHead |\n| --- |\n| TableCell |',
+    'WorksheetLabel: ........................',
+    'AfterWorksheet',
+    '~~~text\nMonoFixture\n~~~',
+    '**Tebal** *Miring* ***Gabungan*** [Tautan](https://example.org).',
+  ].join('\n\n');
+  const { bytes, pdf } = await generateProductPdf({
+    product: makeProduct({ type: 'ebook', title: 'Fixture Vertikal', content }), brandName: '',
+  });
+  const runs = [];
+  extractFixturePdfPages(bytes, run => runs.push(run));
+  const get = text => {
+    const run = runs.findLast(candidate => candidate.text === text);
+    assert.ok(run, text);
+    return run;
+  };
+  const font = (family, style) => pdf.internal.getFont(family, style).id;
+  const scale = pdf.internal.scaleFactor;
+  const delta = (first, second, expected) => {
+    assert.equal(first.pageIndex, second.pageIndex);
+    assert.ok(Math.abs(first.y - second.y - expected) < 0.02, first.text + ' to ' + second.text);
+  };
+  for (let depth = 1; depth <= 6; depth++) {
+    const heading = get(`Depth${depth}`);
+    const after = get(`After${depth}`);
+    const size = typography.heading.sizePt[depth];
+    assert.equal(heading.sizePt, size);
+    assert.equal(heading.font, font('Lora', 'bold'));
+    const spacing = depth <= 2 ? typography.heading.majorAfterMm : typography.heading.minorAfterMm;
+    delta(heading, after, size * typography.heading.lineHeight + spacing * scale);
+    if (depth >= 3) {
+      const previous = get(`After${depth - 1}`);
+      delta(previous, heading, profile.bodyFontSizePt * profile.lineHeightMultiplier +
+        (profile.paragraphSpacingMm + typography.heading.minorBeforeMm) * scale);
+    }
+  }
+  delta(get('ListFirst'), get('ListSecond'), profile.bodyFontSizePt * profile.lineHeightMultiplier +
+    (typography.list.paragraphGapMm + typography.list.itemGapMm) * scale);
+  delta(get('QuoteFirst'), get('QuoteSecond'),
+    (profile.bodyFontSizePt - typography.quote.sizeReductionPt) * profile.lineHeightMultiplier +
+    typography.quote.paragraphGapMm * scale);
+  assert.equal(get('TableCell').sizePt, typography.table.sizePt);
+  const worksheet = get('WorksheetLabel');
+  const finalTableY = pdf.lastAutoTable.finalY;
+  const pageHeight = pdf.internal.pageSize.getHeight();
+  assert.ok(Math.abs(worksheet.y - (pageHeight - finalTableY - typography.table.afterMm) * scale) < 0.02);
+  delta(worksheet, get('AfterWorksheet'), (typography.worksheet.labelLineMm + typography.worksheet.labelAfterMm +
+    typography.worksheet.lineGapMm + typography.worksheet.afterMm) * scale);
+  assert.equal(get('MonoFixture').font, font('DejaVuSansMono', 'normal'));
+  assert.equal(get('Tebal').font, font('DejaVuSans', 'bold'));
+  assert.equal(get('Miring').font, font('LiberationSans', 'italic'));
+  assert.equal(get('Gabungan').font, font('LiberationSans', 'bolditalic'));
+  assert.equal(get('Tautan').font, font('DejaVuSans', 'normal'));
+});
+
+test('A4 keeps an editorial heading with its following paragraph above the footer', async () => {
+  const content = Array(41).fill('OrphanLead').join('  \n') + '\n\n### OrphanHeading\n\nOrphanBody';
+  const result = await generateProductPdf({
+    product: makeProduct({ type: 'ebook', title: 'Fixture Orphan', content }), brandName: '',
+  });
+  const runs = [];
+  extractFixturePdfPages(result.bytes, run => runs.push(run));
+  const lastLead = runs.findLast(run => run.text === 'OrphanLead');
+  const heading = runs.findLast(run => run.text === 'OrphanHeading');
+  const body = runs.findLast(run => run.text === 'OrphanBody');
+  assert.ok(lastLead && heading && body);
+  assert.ok(heading.pageIndex > lastLead.pageIndex);
+  assert.equal(heading.pageIndex, body.pageIndex);
+  assert.ok(heading.y > body.y && body.y > 20 * result.pdf.internal.scaleFactor);
+});
+
+test('A4 ebook PDF export falls back when fetching custom fonts fails', () => {
+  const { execFileSync } = require('node:child_process');
+  const probe = `
+    const assert = require('node:assert/strict');
+    const { registerHooks } = require('node:module');
+    registerHooks({ resolve(specifier, context, next) {
+      const needsExtension = context.parentURL?.endsWith('.ts') &&
+        (specifier.startsWith('./') || specifier.startsWith('../')) && !specifier.endsWith('.ts');
+      return next(needsExtension ? specifier + '.ts' : specifier, context);
+    } });
+    const { generateProductPdf } = require('./src/lib/documentPdf.ts');
+    global.window = {};
+    global.fetch = async () => { throw Error('Offline font fixture'); };
+    generateProductPdf({
+      product: { type: 'ebook', title: 'Offline fixture', content: '## Heading\\n\\nBody' },
+      brandName: '',
+    }).then(result => {
+      assert.ok(Buffer.from(result.bytes).subarray(0, 5).equals(Buffer.from('%PDF-')));
+      assert.equal(result.pdf.getFont().fontName, 'helvetica');
+      assert.equal(result.pdf.getFontList().Lora, undefined);
+    }).catch(error => { console.error(error); process.exitCode = 1; });
+  `;
+  execFileSync(process.execPath, ['-e', probe], { timeout: 20_000 });
 });
