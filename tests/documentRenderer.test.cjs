@@ -460,3 +460,82 @@ test('A4 ebook PDF retains ambiguous contents and inline chapter information', a
   assert.match(body, /AmbiguousNavigation/);
   assert.equal((body.match(/Bab 1: Echo/gi) ?? []).length, 2);
 });
+
+test('A4 production-length ebook preserves every content block across six chapters', async () => {
+  const titles = [
+    'Memahami Ritme dan Sinyal Kelelahan Sebelum Memulai Rutinitas Malam',
+    'Mendesain Ruang Tidur dan Menata Lingkungan untuk Rutinitas Keluarga',
+    'Membangun Rutinitas Pengantar Tidur yang Nyaman dan Mudah Diikuti',
+    'Peta Jalan Tujuh Hari untuk Mengamati dan Menyesuaikan Rutinitas',
+    'Strategi Menyusun Catatan Saat Terbangun di Tengah Malam',
+    'Menjaga Konsistensi Rutinitas dan Meninjau Perubahan Bersama Keluarga',
+  ];
+  const chapterHeadings = titles.map((title, index) => `Bab ${index + 1}: ${title}`);
+  const bookTitle = 'Fixture Regresi Ebook A4';
+  const sentinels = [];
+  function marker(name) {
+    const sentinel = `UJI${name}AKHIR`;
+    sentinels.push(sentinel);
+    return sentinel;
+  }
+
+  const sections = [
+    `# ${bookTitle}`,
+    `*Pembuka sebelum navigasi ${marker('PEMBUKA')}*`,
+    '---',
+    '## Daftar Isi',
+    chapterHeadings.map((heading, index) => `${index + 1}. **${heading}**`).join('\n'),
+    marker('PENGANTAR'),
+    `| Kolom | Catatan |\n| --- | --- |\n| Pembuka | ${marker('TABELAWAL')} |`,
+    `${marker('LEMBARAWAL')}: ........................`,
+    `> ${marker('KUTIPANAWAL')}`,
+    '---',
+  ];
+
+  for (const [index, heading] of chapterHeadings.entries()) {
+    const chapter = index + 1;
+    sections.push(`## ${heading}`);
+    if (chapter === 1) sections.push(`## ${heading}`);
+    if (chapter === 2) sections.push(`# ${heading.replace('Bab', 'BAB')}`);
+    if (chapter === 4) sections.push(`### ${heading.replace('Bab', 'BAB')}`);
+    for (let paragraph = 1; paragraph <= 66; paragraph++) {
+      sections.push(
+        `${marker(`BAB${chapter}PAR${paragraph}`)}. Keluarga mencatat kegiatan yang sudah dijalankan, ` +
+        'membandingkan catatan dari beberapa hari, dan menuliskan pertanyaan untuk dibahas bersama. ' +
+        'Catatan memuat waktu pengamatan, situasi di rumah, dan perubahan yang terlihat. ' +
+        'Setiap catatan dibaca kembali untuk menentukan satu langkah yang bisa dicoba pada kesempatan berikutnya.'
+      );
+    }
+    sections.push(
+      `### Latihan Bab ${chapter}`,
+      `| Kegiatan | Catatan |\n| --- | --- |\n| Tinjau | ${marker(`TABEL${chapter}`)} |`,
+      `${marker(`LEMBAR${chapter}`)}: ........................`,
+      `> ${marker(`KUTIPAN${chapter}`)}`,
+      '---'
+    );
+  }
+
+  sections.push('## Penutup & Langkah Penerapan', marker('PENUTUP'));
+  const product = Object.freeze(makeProduct({ type: 'ebook', title: bookTitle, content: sections.join('\n\n') }));
+  const before = Buffer.from(product.content);
+  const result = await generateProductPdf({ product, brandName: 'Fixture APF' });
+  const pages = extractFixturePdfPages(result.bytes);
+  const [, toc, ...bodyPages] = pages;
+  const body = bodyPages.join(' ');
+  const words = new Set(body.match(/\bUJI[A-Z0-9]+AKHIR\b/g));
+  assert.deepEqual(Buffer.from(product.content), before);
+  assert.equal(pages.length, result.pageCount);
+  assert.ok(pages.length >= 45, `Expected production-length output, got ${pages.length} pages`);
+  assert.ok(Math.abs(result.pdf.internal.pageSize.getWidth() - 210) < 0.01);
+  assert.ok(Math.abs(result.pdf.internal.pageSize.getHeight() - 297) < 0.01);
+  assert.match(toc, /Daftar Isi/);
+  assert.doesNotMatch(body, /Daftar Isi/);
+  for (const heading of chapterHeadings) {
+    assert.equal(body.toLowerCase().split(heading.toLowerCase()).length - 1, 1, heading);
+  }
+  assert.deepEqual(sentinels.filter(sentinel => !words.has(sentinel)), []);
+  if (process.env.APF_REGRESSION_PDF_PATH) {
+    require('node:fs').writeFileSync(process.env.APF_REGRESSION_PDF_PATH, result.bytes);
+  }
+  console.log(`A4 production fixture: ${pages.length} pages, ${sentinels.length}/${sentinels.length} sentinels, all six chapter headings appear once in body`);
+});
