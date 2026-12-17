@@ -1124,7 +1124,8 @@ export async function generateProductPdf({
           );
           pageHasBodyContent = true;
         }
-        y += 2.2;
+        const paragraphSpacing = profile.paragraphSpacingMm ?? 2.2;
+        y += paragraphSpacing;
         break;
       }
 

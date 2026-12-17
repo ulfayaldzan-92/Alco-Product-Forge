@@ -22,6 +22,7 @@ export interface ProductLayoutProfile {
   bodyFontSizePt: number;
   lineHeightMultiplier: number;
   justifyBody?: boolean;
+  paragraphSpacingMm?: number;
 }
 
 export const PRODUCT_LAYOUT_PROFILES: Record<ProductType, ProductLayoutProfile> = {
@@ -42,6 +43,7 @@ export const PRODUCT_LAYOUT_PROFILES: Record<ProductType, ProductLayoutProfile> 
     bodyFontSizePt: 10.5,
     lineHeightMultiplier: 1.5,
     justifyBody: true,
+    paragraphSpacingMm: 3.0,
   },
   workbook: {
     type: 'workbook',

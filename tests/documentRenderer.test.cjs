@@ -30,6 +30,7 @@ const {
   generatePromptPackText,
   generateTemplateXlsx,
 } = require('../src/lib/documentExports.ts');
+const { getProductLayoutProfile } = require('../src/lib/documentLayout.ts');
 
 // Tiny valid 2x2 PNG base64 for image tests
 const TINY_PNG_DATA_URL =
@@ -730,3 +731,21 @@ test('A4 ebook caps partial justification and keeps long links and continued par
     assert.ok(run.x >= left - 0.01 && run.x + pdf.getTextWidth(run.text) * scale <= right + 0.01);
   }
 });
+
+test('A4 ebook paragraph spacing refinement applies consistent paragraphSpacingMm from profile', async () => {
+  const profile = getProductLayoutProfile('ebook');
+  assert.equal(profile.paragraphSpacingMm, 3.0);
+  assert.equal(profile.lineHeightMultiplier, 1.5);
+  const content = 'Paragraf pertama ebook A4.\n\nParagraf kedua ebook A4.';
+  const result = await generateProductPdf({
+    product: makeProduct({ type: 'ebook', title: 'Fixture Spacing', content }),
+    brandName: '',
+  });
+  const runs = [];
+  extractFixturePdfPages(result.bytes, run => runs.push(run));
+  const p1 = runs.find(r => r.text === 'pertama');
+  const p2 = runs.find(r => r.text === 'kedua');
+  assert.ok(p1 && p2);
+  assert.notEqual(p1.y, p2.y);
+});
+
