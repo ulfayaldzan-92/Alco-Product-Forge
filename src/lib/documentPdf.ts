@@ -95,6 +95,62 @@ function ptToMm(pt: number): number {
   return pt * 0.352778;
 }
 
+function normalizeHeading(text: string): string {
+  return text.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function isTextLabel(inlines: InlineNode[]): boolean {
+  return inlines.every((node) => node.type === 'text' ||
+    ((node.type === 'strong' || node.type === 'emphasis') && isTextLabel(node.children)));
+}
+
+function chapterIdentity(text: string): string | undefined {
+  const match = normalizeHeading(text).match(/^bab (\d+)\s*:\s*(.+)$/);
+  return match && match[2] ? `${match[1]}:${match[2]}` : undefined;
+}
+
+function selectEbookBody(blocks: DocumentBlock[], title: string): DocumentBlock[] {
+  return blocks.filter((block, index) => {
+    if (block.type !== 'heading' || !isTextLabel(block.inlines)) return true;
+    if (index === 0 && block.depth === 1 && normalizeHeading(block.plainText) === normalizeHeading(title)) {
+      return false;
+    }
+
+    const previous = blocks[index - 1];
+    if (previous?.type !== 'heading' || previous.depth !== 2) return true;
+    // Only the first block of a chapter can repeat its generated H2.
+    // Preserve runs of three or more headings because their roles are unclear.
+    const identity = chapterIdentity(previous.plainText);
+    const earlier = blocks[index - 2];
+    const next = blocks[index + 1];
+    return !identity || chapterIdentity(block.plainText) !== identity ||
+      (earlier?.type === 'heading' && chapterIdentity(earlier.plainText) === identity) ||
+      (next?.type === 'heading' && chapterIdentity(next.plainText) === identity);
+  });
+}
+
+function removeStaticNavigation(blocks: DocumentBlock[]): DocumentBlock[] {
+  const navIndex = blocks.findIndex((block) => block.type === 'heading' && block.depth === 2 &&
+    isTextLabel(block.inlines) && /^(daftar isi|table of contents)$/.test(normalizeHeading(block.plainText)));
+  const list = blocks[navIndex + 1];
+  if (navIndex < 0 || list?.type !== 'list' || !list.items.length) return blocks;
+
+  const targets = blocks.slice(navIndex + 2).flatMap((block) =>
+    block.type === 'heading' && block.depth === 2 ? [normalizeHeading(block.plainText)] : []);
+  let previousTarget = -1;
+  for (const item of list.items) {
+    const [label] = item.children;
+    if (item.checked !== null || item.children.length !== 1 ||
+        label?.type !== 'paragraph' || !isTextLabel(label.inlines)) return blocks;
+    const text = normalizeHeading(inlinesToPlainText(label.inlines));
+    const target = targets.indexOf(text);
+    if (target <= previousTarget || target !== targets.lastIndexOf(text)) return blocks;
+    previousTarget = target;
+  }
+
+  return [...blocks.slice(0, navIndex), ...blocks.slice(navIndex + 2)];
+}
+
 function flattenInlinesToTokens(
   inlines: InlineNode[],
   style: { bold: boolean; italic: boolean; mono: boolean; strike: boolean; link: boolean }
@@ -419,6 +475,9 @@ export async function generateProductPdf({
   const fontsReady = registerPdfFonts(pdf);
 
   const displayTitle = sanitizeTextForPdf(product.title || docModel.title || 'Produk Digital');
+  const bodyBlocks = product.type === 'ebook'
+    ? selectEbookBody(docModel.blocks, product.title || docModel.title || 'Produk Digital')
+    : docModel.blocks;
   const displayBrand = sanitizeTextForPdf((brandName || '').trim());
   const displayNiche = sanitizeTextForPdf((niche || '').trim());
   const userWatermark = sanitizeTextForPdf((watermark || '').trim());
@@ -581,7 +640,7 @@ export async function generateProductPdf({
     }
 
     // Reserve TOC page if applicable
-    const h2Count = docModel.blocks.filter((b) => b.type === 'heading' && b.depth === 2).length;
+    const h2Count = bodyBlocks.filter((b) => b.type === 'heading' && b.depth === 2).length;
     if (profile.hasTableOfContents && h2Count >= 2) {
       pdf.addPage('a4', 'portrait');
       tocPageNumber = pdf.getCurrentPageInfo().pageNumber;
@@ -1212,25 +1271,9 @@ export async function generateProductPdf({
     }
   };
 
-  // Render all top-level blocks cleanly (skipping duplicate static Markdown TOC when dynamic TOC page exists)
-  let skippingStaticToc = false;
-  for (let i = 0; i < docModel.blocks.length; i++) {
-    const block = docModel.blocks[i];
-    if (tocPageNumber !== null && block.type === 'heading' && block.depth === 2) {
-      const normalizedH2 = block.plainText.trim().toLowerCase();
-      if (normalizedH2 === 'daftar isi' || normalizedH2 === 'table of contents') {
-        skippingStaticToc = true;
-        continue;
-      }
-      skippingStaticToc = false;
-    } else if (skippingStaticToc) {
-      if (block.type === 'list' || block.type === 'paragraph' || block.type === 'table') {
-        continue;
-      }
-      skippingStaticToc = false;
-    }
-
-    renderSingleBlock(block, docModel.blocks[i + 1], true);
+  const renderBlocks = tocPageNumber !== null ? removeStaticNavigation(bodyBlocks) : bodyBlocks;
+  for (let i = 0; i < renderBlocks.length; i++) {
+    renderSingleBlock(renderBlocks[i], renderBlocks[i + 1], true);
   }
 
   // 2. Populate reserved Table of Contents page with verified actual page numbers

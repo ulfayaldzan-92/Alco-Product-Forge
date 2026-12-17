@@ -373,3 +373,90 @@ ${longCodeLines}
     assert.ok(sampleRes.pageCount >= 1);
   }
 });
+
+// Read the text-showing operators and embedded Unicode maps written by jsPDF.
+function extractFixturePdfPages(bytes) {
+  const objects = new Map([...Buffer.from(bytes).toString('latin1')
+    .matchAll(/^(\d+) 0 obj\r?\n([\s\S]*?)\r?\nendobj/gm)]
+    .map(([, id, body]) => [id, body]));
+  function stream(id) {
+    const body = objects.get(id);
+    const payload = body.match(/stream\r?\n([\s\S]*)\r?\nendstream/)[1];
+    return body.includes('/FlateDecode')
+      ? zlib.inflateSync(Buffer.from(payload, 'latin1')).toString('latin1')
+      : payload;
+  }
+
+  const maps = new Map();
+  for (const object of objects.values()) {
+    for (const [, name, id] of object.matchAll(/\/(F\d+) (\d+) 0 R/g)) {
+      const cmap = objects.get(id).match(/\/ToUnicode (\d+) 0 R/);
+      if (!cmap) continue;
+      const pairs = [...stream(cmap[1]).matchAll(/beginbfchar\s+([\s\S]*?)endbfchar/g)]
+        .flatMap(([, block]) => [...block.matchAll(/<([\da-f]{4})><([\da-f]{4})>/gi)]);
+      maps.set(name, new Map(pairs.map(([, glyph, unicode]) =>
+        [glyph.toLowerCase(), String.fromCharCode(parseInt(unicode, 16))])));
+    }
+  }
+
+  return [...objects.values()].filter(object => /\/Type \/Page\b/.test(object))
+    .map(object => {
+      const contents = stream(object.match(/\/Contents (\d+) 0 R/)[1]);
+      return [...contents.matchAll(/\bBT\s+([\s\S]*?)\s+ET\b/g)].flatMap(([, text]) => {
+        const font = text.match(/\/(F\d+) [\d.]+ Tf/)?.[1];
+        const map = maps.get(font);
+        return [...text.matchAll(/<([\da-f]+)> Tj/gi)].map(([, hex]) => {
+          assert.ok(map, 'Embedded font must have a Unicode map');
+          return hex.match(/.{4}/g).map(glyph => map.get(glyph.toLowerCase()) ?? '\uFFFD').join('');
+        });
+      }).join(' ').replace(/\s+/g, ' ').trim();
+    });
+}
+
+test('A4 ebook PDF preserves opening blocks and removes only proven duplicate representations', async () => {
+  const content = [
+    '# IdentityFixture', '', '## Daftar Isi', '',
+    '1. **Bab 1: Alpha**', '2. **Bab 2: Bravo**', '3. **Bab 4: Delta**', '',
+    'INTROFIXTURE', '',
+    '| TABLEHEADER |', '| --- |', '| TABLEFIXTURE |', '',
+    'WORKSHEETFIXTURE: ........................', '',
+    '> QUOTEFIXTURE', '',
+    '- [ ] CHECKFIXTURE', '',
+    '## OpeningFixture', '', 'OPENINGBODY', '',
+    '## Bab 1: Alpha', '', '### Bab 1: Alpha', '', 'FIRSTBODY', '',
+    '### LegitimateFixture', '', '## Bab 2: Bravo', '', '# BAB 2: Bravo', '',
+    '### Bab 3: Bravo', '', '> ### BAB 2: Bravo', '', 'SECONDBODY', '',
+    '## Bab 4: Delta', '', '## Bab 4: Delta', '', 'FINALBODY', '',
+    '### Bab 4: Delta', '', 'REPEATEDSECTIONBODY',
+  ].join('\n');
+  const product = Object.freeze(makeProduct({ type: 'ebook', title: 'IdentityFixture', content }));
+  const before = Buffer.from(product.content);
+  const result = await generateProductPdf({ product, brandName: '' });
+  const [cover, toc, ...bodyPages] = extractFixturePdfPages(result.bytes);
+  const body = bodyPages.join(' ');
+  assert.deepEqual(Buffer.from(product.content), before);
+  assert.match(cover, /IdentityFixture/);
+  assert.doesNotMatch(body.replace(/Ebook Premium IdentityFixture/g, ''), /IdentityFixture/);
+  assert.match(toc, /Daftar Isi/);
+  assert.doesNotMatch(body, /Daftar Isi/);
+  for (const sentinel of ['INTROFIXTURE', 'TABLEHEADER', 'TABLEFIXTURE', 'WORKSHEETFIXTURE',
+    'QUOTEFIXTURE', 'CHECKFIXTURE', 'OpeningFixture', 'OPENINGBODY', 'FIRSTBODY',
+    'LegitimateFixture', 'SECONDBODY', 'FINALBODY', 'REPEATEDSECTIONBODY']) {
+    assert.match(body, new RegExp(sentinel), sentinel);
+  }
+  assert.equal((body.match(/Bab 1: Alpha/gi) ?? []).length, 1);
+  assert.equal((body.match(/Bab 2: Bravo/gi) ?? []).length, 2, 'Canonical chapter and quoted heading');
+  assert.equal((body.match(/Bab 3: Bravo/gi) ?? []).length, 1);
+  assert.equal((body.match(/Bab 4: Delta/gi) ?? []).length, 2, 'Canonical chapter and subsequent legitimate heading');
+});
+
+test('A4 ebook PDF retains ambiguous contents and inline chapter information', async () => {
+  const content = '# AmbiguousFixture\n\n## Daftar Isi\n\n- AmbiguousNavigation\n\n' +
+    '## Bab 1: Echo\n\n### Bab 1: [Echo](https://example.com/)\n\nEchoBody\n\n## ClosingFixture';
+  const product = makeProduct({ type: 'ebook', title: 'AmbiguousFixture', content });
+  const [, , ...pages] = extractFixturePdfPages((await generateProductPdf({ product, brandName: '' })).bytes);
+  const body = pages.join(' ');
+  assert.match(body, /Daftar Isi/);
+  assert.match(body, /AmbiguousNavigation/);
+  assert.equal((body.match(/Bab 1: Echo/gi) ?? []).length, 2);
+});
