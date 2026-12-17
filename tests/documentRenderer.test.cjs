@@ -629,3 +629,50 @@ test('PDF wrapping preserves inline punctuation across style boundaries', async 
   assert.equal(runs[end + 1].text, '.');
   assert.equal(runs[end + 1].y, runs[end].y);
 });
+
+test('A4 ebook uses Lora for measured editorial headings and DejaVu Sans for body', async () => {
+  const title = 'CoverFixture';
+  const content = [
+    '## Bab ChapterFixture *ItalicFixture* ' + Array(32).fill('WideFixture').join(' '),
+    'BodyFixture',
+    '### SubheadingFixture',
+    '- ListFixture',
+    '## Penutup',
+  ].join('\n\n');
+  const ebook = await generateProductPdf({ product: makeProduct({ type: 'ebook', title, content }), brandName: 'FooterFixture' });
+  const runs = [];
+  extractFixturePdfPages(ebook.bytes, run => runs.push(run));
+  const fontId = (family, style) => ebook.pdf.internal.getFont(family, style).id;
+  const fontFor = text => {
+    const run = runs.findLast(candidate => candidate.text === text);
+    assert.ok(run, text);
+    return run.font;
+  };
+  const loraBold = fontId('Lora', 'bold');
+  const sans = fontId('DejaVuSans', 'normal');
+  assert.deepEqual(ebook.pdf.getFontList().Lora.slice().sort(), ['bold', 'bolditalic', 'italic', 'normal']);
+  assert.equal(runs.find(run => run.text === title)?.font, loraBold);
+  for (const label of ['Daftar Isi', 'ChapterFixture', 'SubheadingFixture']) {
+    assert.equal(fontFor(label), loraBold, label);
+  }
+  assert.equal(fontFor('ItalicFixture'), fontId('Lora', 'bolditalic'));
+  assert.equal(fontFor('BodyFixture'), sans);
+  assert.equal(fontFor('ListFixture'), sans);
+  assert.equal(runs.filter(run => run.text === 'FooterFixture').at(-1)?.font, sans);
+
+  const headingRuns = runs.filter(run => run.text === 'WideFixture');
+  assert.equal(headingRuns.length, 32);
+  assert.ok(new Set(headingRuns.map(run => run.y)).size > 1);
+  ebook.pdf.setFont('Lora', 'bold');
+  ebook.pdf.setFontSize(14);
+  const scale = ebook.pdf.internal.scaleFactor;
+  const right = (ebook.pdf.internal.pageSize.getWidth() - 20) * scale;
+  const wordWidth = ebook.pdf.getTextWidth('WideFixture') * scale;
+  assert.ok(headingRuns.every(run => run.font === loraBold && run.x + wordWidth <= right + 0.01));
+  const adjacent = headingRuns.findIndex((run, index) => run.y === headingRuns[index + 1]?.y);
+  assert.ok(adjacent >= 0);
+  const expectedAdvance = wordWidth + ebook.pdf.getTextWidth(' ') * scale;
+  assert.ok(Math.abs(headingRuns[adjacent + 1].x - headingRuns[adjacent].x - expectedAdvance) < 0.01);
+  const workbook = await generateProductPdf({ product: makeProduct({ type: 'workbook', title, content }), brandName: '' });
+  assert.equal(workbook.pdf.getFontList().Lora, undefined);
+});

@@ -52,6 +52,12 @@ const FONT_SPECS: FontAssetSpec[] = [
 ];
 
 const cachedFontBase64 = new Map<string, string>();
+const LORA_SPECS: FontAssetSpec[] = [
+  { file: 'Lora-Regular.ttf', vfsName: 'Lora-Regular.ttf', family: 'Lora', style: 'normal' },
+  { file: 'Lora-Bold.ttf', vfsName: 'Lora-Bold.ttf', family: 'Lora', style: 'bold' },
+  { file: 'Lora-Italic.ttf', vfsName: 'Lora-Italic.ttf', family: 'Lora', style: 'italic' },
+  { file: 'Lora-BoldItalic.ttf', vfsName: 'Lora-BoldItalic.ttf', family: 'Lora', style: 'bolditalic' },
+];
 let preloadPromise: Promise<void> | null = null;
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
@@ -129,11 +135,23 @@ export function registerPdfFonts(pdf: jsPDF): boolean {
   return registered;
 }
 
+export async function registerPdfEditorialFonts(pdf: jsPDF): Promise<void> {
+  const fonts = await Promise.all(LORA_SPECS.map((spec) => loadFontBase64(spec.file)));
+  LORA_SPECS.forEach((spec, index) => {
+    pdf.addFileToVFS(spec.vfsName, fonts[index]);
+    pdf.addFont(spec.vfsName, spec.family, spec.style);
+  });
+}
+
 export function applyPdfFontStyle(
   pdf: jsPDF,
   fontsReady: boolean,
-  opts: { bold?: boolean; italic?: boolean; mono?: boolean }
+  opts: { bold?: boolean; italic?: boolean; mono?: boolean; serif?: boolean }
 ): void {
+  if (opts.serif && !opts.mono) {
+    pdf.setFont('Lora', opts.italic ? (opts.bold ? 'bolditalic' : 'italic') : (opts.bold ? 'bold' : 'normal'));
+    return;
+  }
   if (!fontsReady) {
     const base = opts.mono ? 'courier' : 'helvetica';
     const style =

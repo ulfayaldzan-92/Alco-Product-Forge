@@ -18,6 +18,7 @@ import {
 import { getProductLayoutProfile, type ProductLayoutProfile } from './documentLayout';
 import {
   applyPdfFontStyle,
+  registerPdfEditorialFonts,
   ensurePdfFontsLoaded,
   registerPdfFonts,
   sanitizeTextForPdf,
@@ -45,6 +46,7 @@ interface InlineRunToken {
   mono: boolean;
   strike: boolean;
   link: boolean;
+  serif?: boolean;
   isWhitespace: boolean;
   isBreak?: boolean;
 }
@@ -154,7 +156,7 @@ function removeStaticNavigation(blocks: DocumentBlock[]): DocumentBlock[] {
 
 function flattenInlinesToTokens(
   inlines: InlineNode[],
-  style: { bold: boolean; italic: boolean; mono: boolean; strike: boolean; link: boolean }
+  style: { bold: boolean; italic: boolean; mono: boolean; strike: boolean; link: boolean; serif?: boolean }
 ): InlineRunToken[] {
   const out: InlineRunToken[] = [];
 
@@ -270,11 +272,12 @@ function wrapInlineNodes(
   maxWidthMm: number,
   fontSizePt: number,
   lineHeightMultiplier: number,
-  baseStyle: { bold?: boolean; italic?: boolean } = {},
+  baseStyle: { bold?: boolean; italic?: boolean; serif?: boolean } = {},
   justifyBody = false
 ): WrappedRunLine[] {
   const rawTokens = flattenInlinesToTokens(inlines, {
     bold: Boolean(baseStyle.bold),
+    serif: baseStyle.serif,
     italic: Boolean(baseStyle.italic),
     mono: false,
     strike: false,
@@ -527,6 +530,15 @@ export async function generateProductPdf({
     compress: true,
   });
   const fontsReady = registerPdfFonts(pdf);
+  let editorialFontsReady = false;
+  if (product.type === 'ebook') {
+    try {
+      await registerPdfEditorialFonts(pdf);
+      editorialFontsReady = true;
+    } catch (error) {
+      console.warn('Gagal memuat font heading Lora. PDF akan menggunakan font heading standar.', error);
+    }
+  }
 
   const displayTitle = sanitizeTextForPdf(product.title || docModel.title || 'Produk Digital');
   const bodyBlocks = product.type === 'ebook'
@@ -633,7 +645,7 @@ export async function generateProductPdf({
       setFillColor(pdf, COLORS.accent);
       pdf.rect(margin, titleAreaY - 5, 24, 1.2, 'F');
 
-      applyPdfFontStyle(pdf, fontsReady, { bold: true });
+      applyPdfFontStyle(pdf, fontsReady, { bold: true, serif: editorialFontsReady });
       pdf.setFontSize(22);
       setTextColor(pdf, COLORS.ink);
       const titleLines = pdf.splitTextToSize(displayTitle, pageWidth - margin * 2);
@@ -670,7 +682,7 @@ export async function generateProductPdf({
       setTextColor(pdf, COLORS.accent);
       pdf.text(profile.label.toUpperCase(), textX, margin + 20);
 
-      applyPdfFontStyle(pdf, fontsReady, { bold: true });
+      applyPdfFontStyle(pdf, fontsReady, { bold: true, serif: editorialFontsReady });
       pdf.setFontSize(26);
       setTextColor(pdf, COLORS.ink);
       const titleLines = pdf.splitTextToSize(displayTitle, textMaxW);
@@ -1044,7 +1056,7 @@ export async function generateProductPdf({
           usableWidth,
           fontSizePt,
           1.35,
-          { bold: true }
+          { bold: true, serif: editorialFontsReady && isTopLevel }
         );
         const headingHeight = lines.reduce((acc, l) => acc + l.height, 0);
         const minFollowMm = estimateFollowHeight(nextBlock);
@@ -1340,7 +1352,7 @@ export async function generateProductPdf({
     const { usableWidth, bottomLimit } = getPageMetrics();
     let tocY = contentTopMm + 2;
 
-    applyPdfFontStyle(pdf, fontsReady, { bold: true });
+    applyPdfFontStyle(pdf, fontsReady, { bold: true, serif: editorialFontsReady });
     pdf.setFontSize(16);
     setTextColor(pdf, COLORS.ink);
     pdf.text('Daftar Isi', margin, tocY);
