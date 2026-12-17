@@ -52,6 +52,7 @@ interface InlineRunToken {
 interface WrappedRunLine {
   tokens: InlineRunToken[];
   height: number;
+  wrapped?: boolean;
 }
 
 interface RenderedTocItem {
@@ -269,7 +270,8 @@ function wrapInlineNodes(
   maxWidthMm: number,
   fontSizePt: number,
   lineHeightMultiplier: number,
-  baseStyle: { bold?: boolean; italic?: boolean } = {}
+  baseStyle: { bold?: boolean; italic?: boolean } = {},
+  justifyBody = false
 ): WrappedRunLine[] {
   const rawTokens = flattenInlinesToTokens(inlines, {
     bold: Boolean(baseStyle.bold),
@@ -286,11 +288,11 @@ function wrapInlineNodes(
   let currentTokens: InlineRunToken[] = [];
   let currentWidth = 0;
 
-  const pushCurrentLine = () => {
+  const pushCurrentLine = (wrapped = false) => {
     while (currentTokens.length > 0 && currentTokens[currentTokens.length - 1].isWhitespace) {
       currentTokens.pop();
     }
-    lines.push({ tokens: currentTokens, height: lineHeightMm });
+    lines.push({ tokens: currentTokens, height: lineHeightMm, wrapped });
     currentTokens = [];
     currentWidth = 0;
   };
@@ -307,14 +309,15 @@ function wrapInlineNodes(
 
     const pieces = rawToken.isWhitespace
       ? [rawToken]
-      : splitWordToFit(pdf, fontsReady, rawToken, Math.max(12, maxWidthMm));
+      : splitWordToFit(pdf, fontsReady, rawToken, Math.max(12, maxWidthMm -
+        (justifyBody && rawToken.mono ? 1.2 : 0)));
 
     for (const token of pieces) {
       applyPdfFontStyle(pdf, fontsReady, token);
       const tokenWidth = pdf.getTextWidth(token.text) + (token.mono && !token.isWhitespace ? 1.2 : 0);
 
       if (currentTokens.length > 0 && currentWidth + tokenWidth > maxWidthMm && !token.isWhitespace) {
-        pushCurrentLine();
+        pushCurrentLine(true);
       }
       if (token.isWhitespace && currentTokens.length === 0) {
         continue;
@@ -339,12 +342,29 @@ function drawWrappedLines(
   x: number,
   y: number,
   fontSizePt: number,
-  color: ColorRgb
+  color: ColorRgb,
+  justifyWidth?: number
 ): number {
   pdf.setFontSize(fontSizePt);
   let cursorY = y;
 
   for (const line of lines) {
+    let gapExpansion = 0;
+    if (justifyWidth !== undefined && line.wrapped) {
+      let lineWidth = 0;
+      let gapWidth = 0;
+      for (const token of line.tokens) {
+        applyPdfFontStyle(pdf, fontsReady, token);
+        const width = pdf.getTextWidth(token.text);
+        lineWidth += width + (token.mono && !token.isWhitespace ? 1.2 : 0);
+        if (token.isWhitespace && !token.mono) gapWidth += width;
+      }
+      const remaining = justifyWidth - lineWidth;
+      // Leave sparse lines ragged rather than stretching ordinary spaces by over 50%.
+      if (remaining > 0.05 && gapWidth > 0 && remaining <= gapWidth * 0.5) {
+        gapExpansion = remaining / gapWidth;
+      }
+    }
     let cursorX = x;
     for (const token of line.tokens) {
       applyPdfFontStyle(pdf, fontsReady, token);
@@ -371,6 +391,7 @@ function drawWrappedLines(
           pdf.line(cursorX, strikeY, cursorX + textWidth, strikeY);
         }
         cursorX += textWidth;
+        if (token.isWhitespace && !token.mono) cursorX += textWidth * gapExpansion;
       }
     }
     cursorY += line.height;
@@ -1028,13 +1049,16 @@ export async function generateProductPdf({
       }
 
       case 'paragraph': {
+        const justifyBody = isTopLevel && profile.justifyBody === true;
         const lines = wrapInlineNodes(
           pdf,
           fontsReady,
           block.inlines,
           usableWidth,
           profile.bodyFontSizePt,
-          profile.lineHeightMultiplier
+          profile.lineHeightMultiplier,
+          {},
+          justifyBody
         );
         for (const line of lines) {
           const { bottomLimit: currBottom } = getPageMetrics();
@@ -1048,7 +1072,8 @@ export async function generateProductPdf({
             margin,
             y,
             profile.bodyFontSizePt,
-            COLORS.ink
+            COLORS.ink,
+            justifyBody ? usableWidth : undefined
           );
           pageHasBodyContent = true;
         }

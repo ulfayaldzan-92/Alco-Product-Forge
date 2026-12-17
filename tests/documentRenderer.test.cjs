@@ -375,7 +375,7 @@ ${longCodeLines}
 });
 
 // Read the text-showing operators and embedded Unicode maps written by jsPDF.
-function extractFixturePdfPages(bytes) {
+function extractFixturePdfPages(bytes, onText) {
   const objects = new Map([...Buffer.from(bytes).toString('latin1')
     .matchAll(/^(\d+) 0 obj\r?\n([\s\S]*?)\r?\nendobj/gm)]
     .map(([, id, body]) => [id, body]));
@@ -407,7 +407,10 @@ function extractFixturePdfPages(bytes) {
         const map = maps.get(font);
         return [...text.matchAll(/<([\da-f]+)> Tj/gi)].map(([, hex]) => {
           assert.ok(map, 'Embedded font must have a Unicode map');
-          return hex.match(/.{4}/g).map(glyph => map.get(glyph.toLowerCase()) ?? '\uFFFD').join('');
+          const decoded = hex.match(/.{4}/g).map(glyph => map.get(glyph.toLowerCase()) ?? '\uFFFD').join('');
+          const position = text.match(/(-?[\d.]+) (-?[\d.]+) Td/);
+          if (position) onText?.({ text: decoded, x: Number(position[1]), y: Number(position[2]), font });
+          return decoded;
         });
       }).join(' ').replace(/\s+/g, ' ').trim();
     });
@@ -538,4 +541,59 @@ test('A4 production-length ebook preserves every content block across six chapte
     require('node:fs').writeFileSync(process.env.APF_REGRESSION_PDF_PATH, result.bytes);
   }
   console.log(`A4 production fixture: ${pages.length} pages, ${sentinels.length}/${sentinels.length} sentinels, all six chapter headings appear once in body`);
+});
+
+test('justification fills A4 ebook body lines with bounded spacing and keeps final and non-ebook lines left aligned', async () => {
+  const prose = Array(49).fill('kata').join(' ');
+  const content = [
+    prose,
+    'HARDLEFT HARDRIGHT  \n' + prose,
+    'SPARSELEFT SPARSERIGHT ' + 'W'.repeat(48),
+    Array(12).fill('kata **TEBAL** *MIRING* [TAUTAN](https://example.com) `KODE`').join(' '),
+  ].join('\n\n');
+  const title = 'Fixture Perataan';
+  for (const type of ['ebook', 'workbook']) {
+    const result = await generateProductPdf({ product: makeProduct({ type, title, content }), brandName: '' });
+    const runs = [];
+    extractFixturePdfPages(result.bytes, run => runs.push(run));
+    const words = runs.filter(run => run.text === 'kata').slice(0, 49);
+    assert.equal(words.length, 49);
+    const firstLine = words.filter(run => run.y === words[0].y);
+    const lastLine = words.filter(run => run.y === words.at(-1).y);
+    assert.notEqual(firstLine[0].y, lastLine[0].y);
+    assert.ok(lastLine.length >= 2);
+    const margin = type === 'ebook' ? 20 : 18;
+    const pageWidthPt = result.pdf.internal.pageSize.getWidth() * result.pdf.internal.scaleFactor;
+    const leftPt = margin * result.pdf.internal.scaleFactor;
+    const rightPt = pageWidthPt - leftPt;
+    result.pdf.setFont('DejaVuSans', 'normal');
+    result.pdf.setFontSize(10.5);
+    const wordWidth = result.pdf.getTextWidth('kata') * result.pdf.internal.scaleFactor;
+    const spaceWidth = result.pdf.getTextWidth(' ') * result.pdf.internal.scaleFactor;
+    const firstGap = firstLine[1].x - firstLine[0].x - wordWidth;
+    const lastGap = lastLine[1].x - lastLine[0].x - wordWidth;
+    assert.ok(Math.abs(firstLine[0].x - leftPt) < 0.01);
+    assert.ok(Math.abs(lastGap - spaceWidth) < 0.01);
+    assert.ok(words.every(run => run.x + wordWidth <= rightPt + 0.01));
+    if (type === 'ebook') {
+      assert.ok(Math.abs(firstLine.at(-1).x + wordWidth - rightPt) < 0.01);
+      assert.ok(firstGap > spaceWidth && firstGap <= spaceWidth * 1.5 + 0.01);
+    } else {
+      assert.ok(Math.abs(firstGap - spaceWidth) < 0.01);
+    }
+    for (const [left, right] of [['HARDLEFT', 'HARDRIGHT'], ['SPARSELEFT', 'SPARSERIGHT']]) {
+      const first = runs.find(run => run.text === left);
+      const second = runs.find(run => run.text === right);
+      const natural = result.pdf.getTextWidth(left + ' ') * result.pdf.internal.scaleFactor;
+      assert.equal(first.y, second.y);
+      assert.ok(Math.abs(second.x - first.x - natural) < 0.01);
+    }
+    const fonts = ['TEBAL', 'MIRING', 'TAUTAN', 'KODE'].map(word => {
+      const run = runs.find(candidate => candidate.text === word);
+      assert.ok(run, word);
+      return run.font;
+    });
+    assert.equal(new Set(fonts).size, 4);
+    assert.equal(fonts[2], words[0].font);
+  }
 });

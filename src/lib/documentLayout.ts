@@ -21,6 +21,7 @@ export interface ProductLayoutProfile {
   marginMm: number;
   bodyFontSizePt: number;
   lineHeightMultiplier: number;
+  justifyBody?: boolean;
 }
 
 export const PRODUCT_LAYOUT_PROFILES: Record<ProductType, ProductLayoutProfile> = {
@@ -40,6 +41,7 @@ export const PRODUCT_LAYOUT_PROFILES: Record<ProductType, ProductLayoutProfile> 
     marginMm: 20,
     bodyFontSizePt: 10.5,
     lineHeightMultiplier: 1.5,
+    justifyBody: true,
   },
   workbook: {
     type: 'workbook',
