@@ -13,7 +13,17 @@ export type ProductType =
   | 'mini-course' 
   | 'lead-magnet';
 
+export type EditorialVisualStyle = "editorial" | "realistic" | "minimal" | "playful";
+export interface EditorialBrandKit {
+  accent: string;
+  accentSoft: string;
+  paper: string;
+  style: EditorialVisualStyle;
+  direction?: string;
+}
+
 export interface BrandIntelligence {
+  editorialKit?: EditorialBrandKit;
   project_name: string;
   brand_name: string;
   niche: string;
@@ -50,6 +60,7 @@ export interface Project {
 }
 
 export interface EditorialIllustration {
+  visualKey?: string;
   anchorId: string;
   contextKey: string;
   caption: string;

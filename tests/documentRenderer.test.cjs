@@ -1083,3 +1083,38 @@ test('contextual illustration is saved once and placed in the matching chapter i
   updated.editorialIllustrations[0].caption='Caption Baru';
   assert.notEqual(loader(opts),a);
 });
+
+test('one validated editorial kit controls palette, visual prompt and cache', async () => {
+  const {EDITORIAL_PRESETS,resolveEditorialKit,validEditorialKit,editorialVisualPrompt}=require('../src/lib/editorialBrandKit.ts');
+  const {createProductPdfArtifactLoader}=require('../src/lib/documentPdf.ts');
+  assert.equal(resolveEditorialKit('bundapintar.id').accent,'#315b4b');
+  assert.equal(resolveEditorialKit('other').accent,'#744c2e');
+  const custom={...EDITORIAL_PRESETS.navy,direction:'Warm family'};
+  assert.ok(validEditorialKit(custom));
+  assert.ok(!validEditorialKit({...custom,accent:'#ffffff'}));
+  assert.equal(resolveEditorialKit('other',{...custom,accent:'#ffffff'}).accent,'#744c2e');
+  assert.match(editorialVisualPrompt('other',custom),/#253e64/);
+  assert.match(editorialVisualPrompt('other',custom),/Warm family/);
+  let count=0;
+  const load=createProductPdfArtifactLoader(async()=>({bytes:Uint8Array.of(++count),filename:'x.pdf',pageCount:1}));
+  const product={id:'kit',title:'Kit',type:'ebook',content:'Original content',illustrations:[]};
+  const options={product,brandName:'other',brandKit:custom};
+  const first=load(options);
+  assert.equal(first,load({...options,brandKit:{...custom}}));
+  assert.notEqual(first,load({...options,brandKit:EDITORIAL_PRESETS.sage}));
+  assert.equal(product.content,'Original content');
+  await first;
+});
+
+test('custom editorial accent appears in actual A4 and mobile PDF cover', async () => {
+  const product={id:'kit-render',projectId:'p',title:'Judul Kit',type:'ebook',content:'# Judul Kit\n\n## Bab 1\n\nMateri asli tidak berubah.',createdAt:1,coverImage:null,audioUrl:null,videoUrl:null,marketingKit:null,illustrations:[]};
+  const original=product.content;
+  const brandKit={accent:'#253e64',accentSoft:'#e8eef5',paper:'#f8f9fc',style:'editorial'};
+  for(const format of ['a4','mobile']){
+    const result=await generateProductPdf({product,brandName:'Demo',brandKit,format});
+    const page=result.pdf.internal.pages[1].join('\n');
+    const fills=[...page.matchAll(/([\d.]+) ([\d.]+) ([\d.]+) rg/g)];
+    assert.ok(fills.some(m=>Math.abs(Number(m[1])-37/255)<.015&&Math.abs(Number(m[2])-62/255)<.015&&Math.abs(Number(m[3])-100/255)<.015),'custom cover accent absent in '+format);
+    assert.equal(product.content,original);
+  }
+});

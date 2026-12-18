@@ -1,3 +1,4 @@
+import { editorialVisualPrompt } from '../lib/editorialBrandKit';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -499,7 +500,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
 
     try {
       const prompt = `A highly professional premium vector illustration for a book cover titled "${generatedProduct.title}". Style: Minimalist elegant luxury, clean colors, high-end branding representation for ${activeProject.brandIntelligence.brand_name}. No text.`;
-      const url = await generateImage(prompt, "3:4");
+      const url = await generateImage(generatedProduct.type === "ebook" ? "Create original premium cover art for "+JSON.stringify(generatedProduct.title)+". No text or logos. "+editorialVisualPrompt(activeProject.brandIntelligence.brand_name,activeProject.brandIntelligence.editorialKit) : prompt, "3:4");
       if (url) {
         const updated = { ...generatedProduct, coverImage: url };
         await onSaveNewProduct(updated);
@@ -588,7 +589,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
         projectSnapshot,
         formatLabel: pdfFormat === 'mobile' ? 'PDF HP' : 'PDF',
         buildPayload: async () => {
-          return pdfOutput.loadPdf({ product: productSnapshot, brandName, niche, watermark, format: pdfFormat });
+          return pdfOutput.loadPdf({ product: productSnapshot, brandName, niche, brandKit: activeProject.brandIntelligence.editorialKit, watermark, format: pdfFormat });
         },
         saveToDesktop: onSaveDesktopOutput,
         triggerBrowserDownload: triggerFileDownload,
@@ -1516,7 +1517,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                     </select>
                     {generatedProduct.type === 'ebook' && (
                       <button type="button" disabled={isGeneratingAny || pdfOutput.previewPending}
-                        onClick={() => void pdfOutput.openPreview({ product: generatedProduct, brandName: activeProject.brandIntelligence.brand_name, niche: activeProject.brandIntelligence.niche, watermark: pdfWatermark, format: pdfFormat })}
+                        onClick={() => void pdfOutput.openPreview({ product: generatedProduct, brandName: activeProject.brandIntelligence.brand_name, brandKit: activeProject.brandIntelligence.editorialKit, niche: activeProject.brandIntelligence.niche, watermark: pdfWatermark, format: pdfFormat })}
                         className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-xs font-semibold disabled:opacity-50">
                         {pdfOutput.previewPending ? 'Menyiapkan PDF…' : 'Pratinjau PDF'}
                       </button>

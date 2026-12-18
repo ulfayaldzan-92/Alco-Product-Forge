@@ -100,7 +100,7 @@ export const ProductLibrary: React.FC<ProductLibraryProps> = ({
         projectSnapshot,
         formatLabel: pdfFormat === 'mobile' ? 'PDF HP' : 'PDF',
         buildPayload: async () => {
-          return pdfOutput.loadPdf({ product, brandName, niche, watermark: '', format: pdfFormat });
+          return pdfOutput.loadPdf({ product, brandName, niche, brandKit: activeProject.brandIntelligence.editorialKit, watermark: '', format: pdfFormat });
         },
         saveToDesktop: onSaveDesktopOutput,
         triggerBrowserDownload: triggerFileDownload,
@@ -337,7 +337,7 @@ export const ProductLibrary: React.FC<ProductLibraryProps> = ({
                   </select>
                   {selectedProduct.type === 'ebook' && (
                       <button type="button" disabled={exportingLibrary || pdfOutput.previewPending}
-                        onClick={() => void pdfOutput.openPreview({ product: selectedProduct, brandName: activeProject.brandIntelligence.brand_name, niche: activeProject.brandIntelligence.niche, watermark: '', format: pdfFormat })}
+                        onClick={() => void pdfOutput.openPreview({ product: selectedProduct, brandName: activeProject.brandIntelligence.brand_name, brandKit: activeProject.brandIntelligence.editorialKit, niche: activeProject.brandIntelligence.niche, watermark: '', format: pdfFormat })}
                         className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-xs font-semibold disabled:opacity-50">
                         {pdfOutput.previewPending ? 'Menyiapkan PDF…' : 'Pratinjau PDF'}
                       </button>

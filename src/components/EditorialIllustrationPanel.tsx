@@ -1,3 +1,4 @@
+import { editorialKitKey } from '../lib/editorialBrandKit';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Image as ImageIcon, Sparkles, Trash2 } from 'lucide-react';
 import type { BrandIntelligence, EditorialIllustration, Product } from '../types';
@@ -24,7 +25,8 @@ export function EditorialIllustrationPanel({product, brand, disabled, onSave, on
   if (!target) return null;
   const assets = product.editorialIllustrations ?? [];
   const saved = assets.find(item => matchingIllustration(item, target));
-  const currentDraft = draft && matchingIllustration(draft, target) ? draft : null;
+  const visualKey = editorialKitKey(brand.brand_name, brand.editorialKit);
+  const currentDraft = draft && matchingIllustration(draft, target) && draft.visualKey === visualKey ? draft : null;
   const stale = assets.filter(asset => !targets.some(item => matchingIllustration(asset, item)));
   const unavailable = disabled || busy;
   async function generate() {
@@ -34,7 +36,7 @@ export function EditorialIllustrationPanel({product, brand, disabled, onSave, on
       const url = await generateImage(buildIllustrationPrompt(product, brand, target), '4:3');
       if (!url) throw new Error('Tidak ada gambar yang dihasilkan.');
       const dataUrl = await prepareEditorialImage(url);
-      if (alive.current) setDraft({anchorId: target.anchorId, contextKey: target.contextKey, caption: 'Ilustrasi: ' + target.title, dataUrl});
+      if (alive.current) setDraft({anchorId: target.anchorId, contextKey: target.contextKey, caption: 'Ilustrasi: ' + target.title, dataUrl, visualKey});
     } catch (error) {
       if (alive.current) notify(error instanceof Error ? error.message : 'Gagal membuat ilustrasi.', 'error');
     } finally { if (alive.current) setBusy(false); }
@@ -63,6 +65,7 @@ export function EditorialIllustrationPanel({product, brand, disabled, onSave, on
       <img className="w-full max-w-sm rounded-lg border border-[var(--border)] object-contain" src={(currentDraft || saved)!.dataUrl} alt={(currentDraft || saved)!.caption}/>
       <p className="text-xs text-[var(--text3)]">{currentDraft ? 'Pratinjau — periksa kesesuaian sebelum menyimpan.' : 'Ilustrasi tersimpan.'}</p>
     </div>}
+    {saved && saved.visualKey !== visualKey && <p className="text-xs text-amber-600">Identitas visual ilustrasi lama belum terverifikasi terhadap Brand Kit aktif. Tinjau sebelum ekspor final.</p>}
     <div className="flex flex-wrap gap-2">
       <button disabled={unavailable || (!saved && assets.length >= 12)} onClick={() => void generate()} className={button+' bg-[var(--accent)] text-white inline-flex gap-1 items-center'}><Sparkles className="w-3.5 h-3.5"/>{busy ? 'Memproses…' : currentDraft || saved ? 'Buat ulang' : 'Buat ilustrasi'}</button>
       {currentDraft && <button disabled={unavailable} className={button+' bg-[var(--surface)] text-[var(--text)]'} onClick={() => {try {void save(withEditorialIllustration(product,currentDraft));} catch(error) {notify(String(error),'error');}}}>Simpan ilustrasi</button>}

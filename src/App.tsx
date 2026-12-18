@@ -1,3 +1,4 @@
+import { editorialKitKey } from './lib/editorialBrandKit';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -659,11 +660,16 @@ export default function App() {
     if (productionWriteBlocked()) return;
     setProjects(prev => prev.map(p => {
       if (p.id === selectedProjectId) {
-        return {
-          ...p,
-          brandIntelligence: bi,
-          updatedAt: Date.now()
-        };
+        let updated = { ...p, brandIntelligence: bi, updatedAt: Date.now() };
+        const ws = p.productionWorkspace;
+        if (ws && editorialKitKey(p.brandIntelligence.brand_name,p.brandIntelligence.editorialKit) !== editorialKitKey(bi.brand_name,bi.editorialKit)) {
+          for (const [itemId,item] of Object.entries(ws.revisions[ws.active].items)) {
+            if (item.status === 'ready' && products.some(product => product.type === 'ebook' && (item.productId === product.id || item.reservedProductId === product.id))) {
+              updated = updateWorkItem(updated, ws.active, itemId, current => ({...current,status:'needs_review'}));
+            }
+          }
+        }
+        return updated;
       }
       return p;
     }));

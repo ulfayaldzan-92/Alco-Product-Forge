@@ -1,3 +1,5 @@
+import { EDITORIAL_PRESETS, VISUAL_STYLES, resolveEditorialKit, validEditorialKit } from '../lib/editorialBrandKit';
+import type { EditorialBrandKit, EditorialVisualStyle } from '../types';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -72,7 +74,10 @@ export const BrandIntelligencePanel: React.FC<BrandIntelligencePanelProps> = ({
     });
   };
 
+  const kit = localBi.editorialKit ?? resolveEditorialKit(localBi.brand_name);
+  const updateKit = (patch: Partial<EditorialBrandKit>) => setLocalBi(prev => ({...prev,editorialKit:{...(prev.editorialKit ?? resolveEditorialKit(prev.brand_name)),...patch}}));
   const handleSave = () => {
+    if (localBi.editorialKit && !validEditorialKit(localBi.editorialKit)) { showNotification("Kontras warna Brand Kit belum cukup. Pilih warna lebih gelap atau gunakan preset.", "error"); return; }
     setIsSaving(true);
     onUpdateBrandIntelligence(localBi);
     setTimeout(() => {
@@ -113,7 +118,8 @@ export const BrandIntelligencePanel: React.FC<BrandIntelligencePanelProps> = ({
         const cleaned = response.replace(/```json|```/g, '').trim();
         const parsed = JSON.parse(cleaned);
         
-        setLocalBi({
+        setLocalBi(prev => ({
+          ...prev,
           project_name: activeProject.name,
           brand_name: parsed.brand_name || localBi.brand_name,
           niche: parsed.niche || localBi.niche,
@@ -124,7 +130,7 @@ export const BrandIntelligencePanel: React.FC<BrandIntelligencePanelProps> = ({
           positioning: parsed.positioning || localBi.positioning,
           tone_of_voice: parsed.tone_of_voice || localBi.tone_of_voice,
           offer: parsed.offer || localBi.offer
-        });
+        }));
 
         showNotification('Brand Intelligence berhasil ditingkatkan dengan AI!', 'success');
       }
@@ -176,6 +182,22 @@ export const BrandIntelligencePanel: React.FC<BrandIntelligencePanelProps> = ({
           </button>
         </div>
       </div>
+
+      <section className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-6 space-y-4">
+        <h3 className="text-sm font-bold text-[var(--text)]">Editorial Brand Kit</h3>
+        <p className="text-xs text-[var(--text3)]">Identitas visual ebook A4 dan HP. Tidak mengubah materi atau membuat ulang gambar tersimpan.</p>
+        <div className="flex flex-wrap gap-2">
+          {Object.entries(EDITORIAL_PRESETS).map(([name,preset]) => <button key={name} type="button" onClick={()=>setLocalBi(prev=>({...prev,editorialKit:{...preset,style:kit.style,direction:kit.direction}}))} className="px-3 py-2 rounded-lg border border-[var(--border)] text-xs text-[var(--text)] capitalize"><span style={{backgroundColor:preset.accent}} className="inline-block w-3 h-3 rounded-full mr-2"/>{name}</button>)}
+          <button type="button" onClick={()=>setLocalBi(prev=>({...prev,editorialKit:undefined}))} className="text-xs underline text-[var(--text3)]">Reset otomatis</button>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {([['accent','Aksen'],['accentSoft','Panel'],['paper','Kertas']] as const).map(([key,label])=><label key={key} className="text-xs text-[var(--text2)] space-y-1"><span>{label}</span><input className="block w-full h-10 border rounded" type="color" value={(/^#[0-9a-f]{6}$/i.test(kit[key])?kit[key]:resolveEditorialKit(localBi.brand_name)[key])} onChange={e=>updateKit({[key]:e.target.value})}/></label>)}
+        </div>
+        <label className="block text-xs text-[var(--text2)]">Gaya ilustrasi<select className="block w-full border border-[var(--border)] bg-[var(--surface2)] rounded-lg p-2 mt-1" value={kit.style} onChange={e=>updateKit({style:e.target.value as EditorialVisualStyle})}>{Object.keys(VISUAL_STYLES).map(style=><option key={style} value={style}>{style}</option>)}</select></label>
+        <label className="block text-xs text-[var(--text2)]">Arahan visual (opsional)<textarea maxLength={300} value={kit.direction||''} onChange={e=>updateKit({direction:e.target.value})} className="block w-full border border-[var(--border)] bg-[var(--surface2)] rounded-lg p-2 mt-1" placeholder="Contoh: hangat, natural, karakter keluarga Indonesia"/></label>
+        {!validEditorialKit(kit) && <p className="text-xs text-red-600">Kontras tidak memenuhi batas 4,5:1. Perbaiki warna sebelum menyimpan.</p>}
+        <div className="rounded-lg p-4" style={{backgroundColor:kit.paper,color:'#272e2a'}}><h4 className="font-serif text-lg font-bold" style={{color:kit.accent}}>Contoh hierarki editorial</h4><p className="text-sm mt-2">Paragraf ebook dengan warna teks yang konsisten.</p><div className="rounded p-3 mt-3 text-sm" style={{backgroundColor:kit.accentSoft,borderLeft:'4px solid '+kit.accent}}>Panel ringkasan dan diagram</div></div>
+      </section>
 
       {/* Grid Formula Bento Layout */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">

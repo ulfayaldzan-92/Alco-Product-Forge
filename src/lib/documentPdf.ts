@@ -6,7 +6,8 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { illustrationTargetsFromBlocks, matchingIllustration } from './editorialIllustration';
-import type { Product } from '../types';
+import type { Product, EditorialBrandKit } from '../types';
+import { editorialKitKey, resolveEditorialKit, rgb } from './editorialBrandKit';
 import {
   inlinesToPlainText,
   parseDocument,
@@ -31,6 +32,7 @@ export interface PdfExportOptions {
   niche?: string;
   watermark?: string;
   format?: PdfEditorialFormat;
+  brandKit?: EditorialBrandKit;
 }
 
 export interface PdfBuildResult {
@@ -85,18 +87,19 @@ const BASE_COLORS = {
 };
 
 // Curated serif-led editorial palette; no claim that this is a registered brand kit.
-function getEditorialColors(productType: Product['type'], brandName: string) {
+function getEditorialColors(productType: Product['type'], brandName: string, brandKit?: EditorialBrandKit) {
   if (productType !== 'ebook') return BASE_COLORS;
-  const family = /bunda[\s.-]*pintar/i.test(brandName);
+  const kit = resolveEditorialKit(brandName, brandKit);
+  const family = kit.accent === "#315b4b" && kit.accentSoft === "#e7f0e9";
   return {
     ...BASE_COLORS,
     ink: { r: 39, g: 46, b: 42 },
     muted: { r: 72, g: 83, b: 77 },
     subtle: { r: 87, g: 98, b: 91 },
-    accent: family ? { r: 49, g: 91, b: 75 } : { r: 116, g: 76, b: 46 },
-    accentSoft: family ? { r: 231, g: 240, b: 233 } : { r: 246, g: 237, b: 224 },
-    border: family ? { r: 196, g: 212, b: 201 } : { r: 219, g: 205, b: 191 },
-    surface: { r: 250, g: 247, b: 240 },
+    accent: rgb(kit.accent),
+    accentSoft: rgb(kit.accentSoft),
+    border: family ? { r: 196, g: 212, b: 201 } : kit.accent === "#744c2e" && kit.accentSoft === "#f6ede0" ? { r: 219, g: 205, b: 191 } : {r: Math.round((rgb(kit.accent).r+3*rgb(kit.accentSoft).r)/4),g: Math.round((rgb(kit.accent).g+3*rgb(kit.accentSoft).g)/4),b: Math.round((rgb(kit.accent).b+3*rgb(kit.accentSoft).b)/4)},
+    surface: rgb(kit.paper),
   };
 }
 
@@ -649,6 +652,7 @@ export async function generateProductPdf({
   niche,
   watermark = '',
   format = 'a4',
+  brandKit,
 }: PdfExportOptions): Promise<PdfBuildResult> {
   try {
     await ensurePdfFontsLoaded();
@@ -658,7 +662,7 @@ export async function generateProductPdf({
 
   const profile: ProductLayoutProfile = getPdfLayoutProfile(product.type, format);
   const premium = product.type === 'ebook';
-  const COLORS = getEditorialColors(product.type, brandName || '');
+  const COLORS = getEditorialColors(product.type, brandName || '', brandKit);
   const mobile = format === 'mobile';
   const pageFormat = mobile ? MOBILE_PAGE_MM : 'a4';
   const docModel = parseDocument(product.content, {
@@ -1858,10 +1862,10 @@ export interface PdfArtifact {
 export function createProductPdfArtifactLoader(render = generateProductPdf) {
   let cached: { inputs: unknown[]; result: Promise<PdfArtifact> } | undefined;
   return (options: PdfExportOptions): Promise<PdfArtifact> => {
-    const snapshot = { ...options, product: { ...options.product, illustrations: [...(options.product.illustrations ?? [])], editorialIllustrations: (options.product.editorialIllustrations ?? []).map(asset => ({...asset})) } };
+    const snapshot = { ...options, brandKit: options.product.type === "ebook" ? resolveEditorialKit(options.brandName, options.brandKit) : undefined, product: { ...options.product, illustrations: [...(options.product.illustrations ?? [])], editorialIllustrations: (options.product.editorialIllustrations ?? []).map(asset => ({...asset})) } };
     const { product, brandName, niche, watermark } = snapshot;
     const inputs = [product.id, product.type, product.title, product.content, product.coverImage,
-      brandName, niche, watermark, snapshot.format ?? 'a4', ...(product.illustrations ?? []), ...(product.editorialIllustrations ?? []).flatMap(asset => [asset.anchorId,asset.contextKey,asset.caption,asset.dataUrl])];
+      brandName, niche, watermark, snapshot.format ?? 'a4', product.type === 'ebook' ? editorialKitKey(brandName, snapshot.brandKit) : '', ...(product.illustrations ?? []), ...(product.editorialIllustrations ?? []).flatMap(asset => [asset.anchorId,asset.contextKey,asset.caption,asset.dataUrl])];
     const previous = cached;
     if (previous && inputs.length === previous.inputs.length && inputs.every((input, index) => input === previous.inputs[index])) return previous.result;
     const result = render(snapshot).then(({ bytes, filename, pageCount }) => ({
