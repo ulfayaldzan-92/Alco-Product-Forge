@@ -988,3 +988,34 @@ test('complete ASCII grid tables reflow through real tables without losing cells
     if(process.env.APF_EDITORIAL_FIXTURE_DIR) require('node:fs').writeFileSync(require('node:path').join(process.env.APF_EDITORIAL_FIXTURE_DIR,'ascii-'+format+'.pdf'),result.bytes);
   }
 });
+
+test('mobile ebook comparison keeps each normal record on the same PDF page without orphan numbers', async () => {
+  const rows=Array.from({length:12},(_,i)=>'| Kriteria'+i+' | Emosi'+i+' penjelasan satu | Strategi'+i+' penjelasan dua |');
+  const content='## Bab 1\n\n'+Array.from({length:25},()=> 'Paragraf pengantar sebelum tabel.').join(' ')+'\n\n| Kriteria | Emosional | Strategis |\n| --- | --- | --- |\n'+rows.join('\n');
+  const product=makeProduct({type:'ebook',title:'Uji Perbandingan',content});
+  const result=await generateProductPdf({product,brandName:'bundapintar.id',format:'mobile'});
+  const pages=extractFixturePdfPages(result.bytes);
+  for(let i=0;i<12;i++){
+    const page=pages.find(page=>new RegExp('Kriteria'+i+'(?![0-9])').test(page));
+    assert.ok(page && new RegExp('Emosi'+i+'(?![0-9])').test(page) && new RegExp('Strategi'+i+'(?![0-9])').test(page),'record '+i+' split');
+  }
+  assert.ok(!pages.join(' ').includes('#1'));
+  assert.equal(product.content,content);
+  if(process.env.APF_EDITORIAL_FIXTURE_DIR)require('node:fs').writeFileSync(require('node:path').join(process.env.APF_EDITORIAL_FIXTURE_DIR,'record-mobile.pdf'),result.bytes);
+});
+
+test('sectioned ASCII diagram renders the original labels and bullets as editorial panels, unknown diagrams stay intact', async () => {
+  const fence=String.fromCharCode(96).repeat(3);
+  const diagram=['====================','STRUKTUR PROSES','====================','[ BAGIAN ATAS ] <--- CatatanAtas','* LogikaUnik','* PerencanaanUnik','--------------------','--- HubunganEksplisit ---','--------------------','[ BAGIAN BAWAH ] <--- CatatanBawah','* ResponsUnik','* PemulihanUnik','===================='].join('\n');
+  const unknown='[ GrafikA ] [ GrafikB ]\n  ======>  \n [ GrafikC ]';
+  const content='## Bab 1\n\n'+fence+'text\n'+diagram+'\n'+fence+'\n\n'+fence+'text\n'+unknown+'\n'+fence;
+  for(const format of ['a4','mobile']){
+    const product=makeProduct({type:'ebook',title:'Uji Diagram',content});
+    const result=await generateProductPdf({product,brandName:'bundapintar.id',format});
+    const body=extractFixturePdfPages(result.bytes).join(' ');
+    for(const word of ['STRUKTUR PROSES','BAGIAN ATAS','CatatanAtas','LogikaUnik','PerencanaanUnik','HubunganEksplisit','BAGIAN BAWAH','CatatanBawah','ResponsUnik','PemulihanUnik','GrafikA','GrafikB','GrafikC']) assert.ok(body.includes(word),format+' '+word);
+    assert.ok(!body.includes('===================='));
+    assert.equal(product.content,content);
+    if(process.env.APF_EDITORIAL_FIXTURE_DIR)require('node:fs').writeFileSync(require('node:path').join(process.env.APF_EDITORIAL_FIXTURE_DIR,'section-'+format+'.pdf'),result.bytes);
+  }
+});

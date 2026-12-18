@@ -422,6 +422,44 @@ function parseAsciiGridTable(value: string): Extract<DocumentBlock, { type: 'tab
     headers: groups[0].map(asInlines), rows: groups.slice(1).map(row => row.map(asInlines)) };
 }
 
+type SectionDiagram = {
+  title: string;
+  parts: ({ type: 'section'; title: string; note?: string; bullets: string[] } |
+    { type: 'connector'; text: string })[];
+};
+
+// Recognize an explicitly titled, sectioned ASCII diagram. Every meaningful
+// line must match a known role; otherwise retain the original code block.
+function parseSectionDiagram(value: string): SectionDiagram | undefined {
+  const lines = value.trim().split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  if (lines.length < 7 || !/^={5,}$/.test(lines[0]) ||
+      !/^={5,}$/.test(lines[2]) || !/^={5,}$/.test(lines.at(-1) ?? '')) return;
+  const title = lines[1];
+  if (!title || /^[=\[|+\-]/.test(title)) return;
+  const parts: SectionDiagram['parts'] = [];
+  let active: Extract<SectionDiagram['parts'][number], { type: 'section' }> | undefined;
+  for (const line of lines.slice(3, -1)) {
+    const heading = /^\[([^\]]+)\](?:\s*<---\s*(.+))?$/.exec(line);
+    const bullet = /^[*•]\s+(.+)$/.exec(line);
+    const connector = /^-{3,}\s+(.+?)\s+-{3,}$/.exec(line);
+    if (heading) {
+      if (active && !active.bullets.length) return;
+      active = { type: 'section', title: heading[1].trim(), note: heading[2]?.trim(), bullets: [] };
+      if (!active.title) return;
+      parts.push(active);
+    } else if (bullet && active) {
+      active.bullets.push(bullet[1]);
+    } else if (connector && active?.bullets.length) {
+      parts.push({ type: 'connector', text: connector[1] });
+      active = undefined;
+    } else if (!/^-{5,}$/.test(line)) {
+      return;
+    }
+  }
+  if (!active?.bullets.length || parts.filter(part => part.type === 'section').length < 2) return;
+  return { title, parts };
+}
+
 function drawWrappedLines(
   pdf: jsPDF,
   fontsReady: boolean,
@@ -1051,12 +1089,73 @@ export async function generateProductPdf({
     y += typography.worksheet.afterMm;
   };
 
+  const renderSectionDiagram = (diagram: SectionDiagram): boolean => {
+    const { usableWidth, bottomLimit } = getPageMetrics();
+    const fontPt = mobile ? 11 : 10;
+    const lineMm = ptToMm(fontPt) * 1.45;
+    const x = margin + 4;
+    const width = usableWidth - 8;
+    type VisualLine = { text: string; bold: boolean; indent: number };
+    const wrap = (text: string, bold: boolean, indent = 0): VisualLine[] => {
+      applyPdfFontStyle(pdf, fontsReady, { bold });
+      pdf.setFontSize(fontPt);
+      const lines: string[] = pdf.splitTextToSize(sanitizeTextForPdf(text), width - 8 - indent);
+      return lines.map(line => ({ text: line, bold, indent }));
+    };
+    const title = wrap(diagram.title, true);
+    const panels = diagram.parts.map(part => {
+      const lines = part.type === 'connector'
+        ? wrap(part.text, true)
+        : [...wrap(part.title, true), ...(part.note ? wrap(part.note, false) : []),
+          ...part.bullets.flatMap(bullet => wrap('• ' + bullet, false, 2))];
+      return { lines, connector: part.type === 'connector', height: lines.length * lineMm + 6 };
+    });
+    const titleHeight = title.length * lineMm + 4;
+    const fullHeight = bottomLimit - contentTopMm;
+    // Never place an indivisible panel beyond a page. Unsupported oversized
+    // diagrams retain their original source representation.
+    if (panels.some(panel => panel.height + titleHeight + 5 > fullHeight)) return false;
+    const total = titleHeight + panels.reduce((sum, panel) => sum + panel.height + 3, 0) + 5;
+    ensureSpace(Math.min(total, titleHeight + panels[0].height + 8));
+    if (total <= fullHeight) ensureSpace(total);
+    const drawText = (line: VisualLine, baseline: number, atX: number, color: ColorRgb) => {
+      applyPdfFontStyle(pdf, fontsReady, { bold: line.bold });
+      pdf.setFontSize(fontPt);
+      setTextColor(pdf, color);
+      pdf.text(line.text, atX + line.indent, baseline);
+    };
+    const drawTitle = () => {
+      title.forEach((line, index) => drawText(line, y + index * lineMm, margin, COLORS.accent));
+      y += titleHeight;
+      pageHasBodyContent = true;
+    };
+    drawTitle();
+    for (const panel of panels) {
+      const page = pdf.getNumberOfPages();
+      ensureSpace(panel.height + 3);
+      if (pdf.getNumberOfPages() !== page) drawTitle();
+      setFillColor(pdf, panel.connector ? COLORS.surface : COLORS.accentSoft);
+      setDrawColor(pdf, COLORS.border);
+      pdf.roundedRect(x, y - 3, width, panel.height, 1.5, 1.5, 'FD');
+      panel.lines.forEach((line, index) => drawText(line, y + 1.5 + index * lineMm, x + 4,
+        panel.connector ? COLORS.accent : COLORS.ink));
+      y += panel.height + 3;
+      pageHasBodyContent = true;
+    }
+    y += typography.code.blockAfterMm;
+    return true;
+  };
+
   const renderCodeBlock = (block: Extract<DocumentBlock, { type: 'code' }>) => {
     const { usableWidth, bottomLimit } = getPageMetrics();
     const codeFontPt = typography.code.sizePt;
     const lineHeight = typography.code.lineMm;
     const padX = 4;
     const maxCodeTextWidth = usableWidth - padX * 2;
+
+    const sectionDiagram = premium && !block.isPromptBlock && /^(|text|plaintext|diagram|flow|ascii)$/.test(block.lang)
+      ? parseSectionDiagram(block.value) : undefined;
+    if (sectionDiagram && renderSectionDiagram(sectionDiagram)) return;
 
     // Explicit flow diagrams: only render unambiguous single-chain syntax as cards.
     // Any other code/ASCII remains unchanged rather than guessing its meaning.
@@ -1335,15 +1434,22 @@ export async function generateProductPdf({
           }
         });
 
-        // Mobile wide tables become vertical label/value records without discarding any cell.
-        const stacked = mobile && colCount >= 3;
-        const tableHeaders = stacked ? ['Field', 'Isi'] : headRow;
+        // One source record becomes one indivisible AutoTable row. Its first
+        // cell identifies the group, and all remaining labelled values travel
+        // together (unless the record is taller than an entire page).
+        const stacked = mobile && colCount >= 3 && premium;
+        const legacyStacked = mobile && colCount >= 3 && !premium;
+        const tableHeaders = stacked ? [headRow[0] || 'Keterangan', 'Detail'] : legacyStacked ? ['Field', 'Isi'] : headRow;
         const tableRows = stacked
+          ? bodyRows.map(row => [row[0] ?? '', headRow.slice(1).map((label, index) =>
+              (label ? label + ':\n' : '') + (row[index + 1] ?? '')).join('\n\n')])
+          : legacyStacked
           ? bodyRows.flatMap((row, rowIndex) => [
-              [`#${rowIndex + 1}`, ''],
+              ['#' + (rowIndex + 1), ''],
               ...headRow.map((label, index) => [label, row[index] ?? '']),
             ])
           : bodyRows;
+        const tableStartPage = pdf.getNumberOfPages();
         autoTable(pdf, {
           head: [tableHeaders],
           body: tableRows,
@@ -1357,7 +1463,7 @@ export async function generateProductPdf({
           tableWidth: activeMetrics.usableWidth,
           theme: 'grid',
           showHead: profile.repeatTableHeaders ? 'everyPage' : 'firstPage',
-          rowPageBreak: 'auto',
+          rowPageBreak: stacked ? 'avoid' : 'auto',
           styles: {
             font: fontsReady ? 'DejaVuSans' : 'helvetica',
             fontSize: colCount >= 6 ? typography.table.denseSizePt : typography.table.sizePt,
@@ -1380,9 +1486,9 @@ export async function generateProductPdf({
           alternateRowStyles: profile.inkLightChecklist
             ? { fillColor: [252, 251, 249] }
             : { fillColor: [COLORS.surface.r, COLORS.surface.g, COLORS.surface.b] },
-          columnStyles: stacked ? { 0: { cellWidth: activeMetrics.usableWidth * 0.38, fontStyle: 'bold' }, 1: { cellWidth: activeMetrics.usableWidth * 0.62 } } : columnStyles,
+          columnStyles: stacked || legacyStacked ? { 0: { cellWidth: activeMetrics.usableWidth * (stacked ? 0.32 : 0.38), fontStyle: 'bold' }, 1: { cellWidth: activeMetrics.usableWidth * (stacked ? 0.68 : 0.62) } } : columnStyles,
           didDrawPage: () => {
-            drawRunningHeader();
+            if (pdf.getNumberOfPages() > tableStartPage) drawRunningHeader();
           },
         });
 
