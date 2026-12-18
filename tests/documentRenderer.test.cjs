@@ -678,7 +678,7 @@ test('A4 ebook uses Lora for measured editorial headings and DejaVu Sans for bod
   assert.equal(workbook.pdf.getFontList().Lora, undefined);
 });
 
-test('A4 ebook caps partial justification and keeps long links and continued paragraphs inside the margins', async () => {
+test('A4 ebook avoids excessive justification and keeps long links and continued paragraphs inside the margins', async () => {
   const render = content => generateProductPdf({
     product: makeProduct({ type: 'ebook', title: 'Fixture Margin', content }),
     brandName: '',
@@ -692,7 +692,7 @@ test('A4 ebook caps partial justification and keeps long links and continued par
   ).find(([label, n]) => {
     const gap = (n - 1) * space;
     const remaining = 170 - n * pdf.getTextWidth(label) - gap;
-    return remaining > gap * 0.5 && remaining < 17;
+    return remaining > gap * 1.8 && remaining < 40;
   }) ?? [];
   assert.ok(count, 'Fixture requires partial rather than full justification');
   const url = 'https://example.com/' + 'alamat'.repeat(100);
@@ -710,7 +710,7 @@ test('A4 ebook caps partial justification and keeps long links and continued par
   const partial = runs.filter(run => run.text === word);
   assert.equal(partial.length, count);
   assert.equal(new Set(partial.map(run => run.y)).size, 1);
-  const cappedAdvance = (pdf.getTextWidth(word) + space * 1.5) * scale;
+  const cappedAdvance = (pdf.getTextWidth(word) + space) * scale;
   assert.ok(Math.abs(partial[1].x - partial[0].x - cappedAdvance) < 0.01);
   assert.ok(partial.at(-1).x + pdf.getTextWidth(word) * scale < right);
 
@@ -950,4 +950,41 @@ test('preview cache invalidates on illustration additions and removals', async (
   product.illustrations.length=0;
   assert.notEqual(load(opts),second);
   await first;await second;
+});
+
+test('production-style prose uses full eligible justification in A4 and HP, without stretching final lines', async () => {
+  const paragraph = 'Suasana pusat perbelanjaan sedang ramai pada Sabtu sore. Anda berjalan melewati lorong supermarket membawa troli yang terisi separuh, sementara anak Anda yang berusia tiga tahun berjalan di samping Anda. Tiba-tiba, ia menunjuk sebuah mainan atau camilan berwarna mencolok di rak. Anda merespon dengan lembut, "Tidak untuk hari ini ya, Sayang."';
+  for (const format of ['a4','mobile']) {
+    const product = makeProduct({type:'ebook',title:'Panduan Tenang Menghadapi Tantrum: 7 Teknik Komunikasi untuk Anak yang Sering Membangkang',content:paragraph});
+    const result = await generateProductPdf({product,brandName:'bundapintar.id',format});
+    const runs=[]; extractFixturePdfPages(result.bytes,run=>runs.push(run));
+    const start=runs.findIndex(run=>run.text==='Suasana');
+    const end=runs.findIndex((run,index)=>index>=start && run.text==='Sayang."');
+    assert.ok(start>=0 && end>=start);
+    const scale=result.pdf.internal.scaleFactor, margin=format==='a4'?20:10;
+    const width=(format==='a4'?210:108)-margin;
+    result.pdf.setFont('DejaVuSans','normal');result.pdf.setFontSize(format==='a4'?10.5:12);
+    const lines=[...Map.groupBy(runs.slice(start,end+1),run=>run.y).values()].map(line=>line.filter(run=>run.text.trim()));
+    const right=line=>line.at(-1).x+result.pdf.getTextWidth(line.at(-1).text)*scale;
+    const aligned=lines.slice(0,-1).filter(line=>Math.abs(right(line)-width*scale)<0.05);
+    console.log(format+' full justified lines: '+aligned.length+'/'+(lines.length-1));
+    assert.ok(aligned.length>=(format==='a4'?lines.length-1:Math.ceil((lines.length-1)*0.5)),format+' must justify ordinary A4 lines and most HP lines');
+    assert.ok(lines.every(line=>right(line)<=width*scale+0.05));
+    assert.ok(right(lines.at(-1))<width*scale-0.05);
+    if(process.env.APF_EDITORIAL_FIXTURE_DIR) require('node:fs').writeFileSync(require('node:path').join(process.env.APF_EDITORIAL_FIXTURE_DIR,'prose-'+format+'.pdf'),result.bytes);
+  }
+});
+
+test('complete ASCII grid tables reflow through real tables without losing cells; unknown code remains unchanged', async () => {
+  const table = ['+----------+-----------+-----------+','| Kriteria | Emosional | Strategis |','+----------+-----------+-----------+','| Kendali  | OtakBawah | OtakAtas  |','|          | Involunter| Volunter  |','| Tujuan   | Pelepasan | Respons   |','+----------+-----------+-----------+'].join('\n');
+  const content='# Panduan\n\n## Bab 1\n\n'+String.fromCharCode(96).repeat(3)+'text\n'+table+'\n'+String.fromCharCode(96).repeat(3)+'\n\n'+String.fromCharCode(96).repeat(3)+'\n[DiagramUnik] -> [ResponsUnik]\n'+String.fromCharCode(96).repeat(3);
+  for(const format of ['a4','mobile']){
+    const product=makeProduct({type:'ebook',title:'Panduan',content});
+    const result=await generateProductPdf({product,brandName:'bundapintar.id',format});
+    const body=extractFixturePdfPages(result.bytes).join(' ');
+    for(const word of ['Kriteria','Emosional','Strategis','Kendali','OtakBawah','OtakAtas','Involunter','Volunter','Tujuan','Pelepasan','Respons','DiagramUnik','ResponsUnik']) assert.ok(body.includes(word),format+' '+word);
+    assert.ok(!body.includes('+----------+'));
+    assert.equal(product.content,content);
+    if(process.env.APF_EDITORIAL_FIXTURE_DIR) require('node:fs').writeFileSync(require('node:path').join(process.env.APF_EDITORIAL_FIXTURE_DIR,'ascii-'+format+'.pdf'),result.bytes);
+  }
 });

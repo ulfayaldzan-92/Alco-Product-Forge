@@ -76,7 +76,7 @@ export const PRODUCT_LAYOUT_PROFILES: Record<ProductType, ProductLayoutProfile> 
     typography: {
       ...PDF_TYPOGRAPHY,
       headingFamily: 'Lora',
-      paragraph: { ...PDF_TYPOGRAPHY.paragraph, alignment: 'justify', afterMm: 3 },
+      paragraph: { ...PDF_TYPOGRAPHY.paragraph, alignment: 'justify', afterMm: 3, maximumSpaceExpansion: 1.8 },
     },
   },
   workbook: {
@@ -222,7 +222,7 @@ export function getPdfLayoutProfile(productType?: ProductType, format: PdfEditor
     pageBreakBeforeMajorSections: false,
     typography: {
       ...typography,
-      paragraph: { ...typography.paragraph, alignment: 'left' },
+      paragraph: { ...typography.paragraph, maximumSpaceExpansion: 1.1 },
       cover: { ...typography.cover, imageTitlePt: 18, textTitlePt: 21, imageTitleLineMm: 8, textTitleLineMm: 9, imageNichePt: 10, textNichePt: 10 },
       heading: { ...typography.heading, sizePt: { 1: 19, 2: 16, 3: 13, 4: 12, 5: 11.5, 6: 11 }, majorBeforeMm: 3 },
       list: { ...typography.list, nestingMm: 4 },

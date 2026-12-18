@@ -384,6 +384,44 @@ function wrapInlineNodes(
   return lines;
 }
 
+// Recognize only complete, explicitly bordered ASCII grids. Preserve unknown
+// diagrams/code verbatim instead of guessing the meaning of their columns.
+function parseAsciiGridTable(value: string): Extract<DocumentBlock, { type: 'table' }> | undefined {
+  const lines = value.trim().split(/\r?\n/).map(line => line.trim());
+  const border = /^\+(?:[-=]+\+){2,}$/;
+  if (lines.length < 5 || !border.test(lines[0]) || !border.test(lines.at(-1) ?? '')) return;
+  const columnCount = lines[0].split('+').length - 2;
+  const groups: string[][] = [];
+  let group: string[][] = [];
+  for (const line of lines.slice(1)) {
+    if (border.test(line)) {
+      if (line.split('+').length - 2 !== columnCount || !group.length) return;
+      const cells = Array.from({ length: columnCount }, (_, index) =>
+        group.map(row => row[index]).filter(Boolean).join(' '));
+      if (!cells.some(Boolean)) return;
+      groups.push(cells);
+      group = [];
+    } else {
+      if (!line.startsWith('|') || !line.endsWith('|')) return;
+      const cells = line.slice(1, -1).split('|').map(cell => cell.trim());
+      if (cells.length !== columnCount) return;
+      // A nonblank first column begins a distinct record, even when the
+      // grid omits horizontal separators between data rows.
+      if (cells[0] && group.length) {
+        groups.push(Array.from({ length: columnCount }, (_, index) =>
+          group.map(row => row[index]).filter(Boolean).join(' ')));
+        group = [];
+      }
+      if (!group.length && !cells[0]) return;
+      group.push(cells);
+    }
+  }
+  if (group.length || groups.length < 2 || groups[0].some(cell => !cell)) return;
+  const asInlines = (cell: string): InlineNode[] => [{ type: 'text', value: cell }];
+  return { type: 'table', align: groups[0].map(() => 'left'),
+    headers: groups[0].map(asInlines), rows: groups.slice(1).map(row => row.map(asInlines)) };
+}
+
 function drawWrappedLines(
   pdf: jsPDF,
   fontsReady: boolean,
@@ -400,7 +438,7 @@ function drawWrappedLines(
   for (const line of lines) {
     let gapExpansion = 0;
     if (justification && line.wrapped) {
-      const { width: justifyWidth, maximumSpaceExpansion, minimumFillForPartialJustify } = justification;
+      const { width: justifyWidth, maximumSpaceExpansion } = justification;
       let lineWidth = 0;
       let gapWidth = 0;
       for (const token of line.tokens) {
@@ -410,10 +448,10 @@ function drawWrappedLines(
         if (token.isWhitespace && !token.mono) gapWidth += width;
       }
       const remaining = justifyWidth - lineWidth;
-      // Nearly full lines can move toward the margin without exceeding the spacing cap.
-      if (remaining > 0.05 && gapWidth > 0 &&
-          (remaining <= gapWidth * maximumSpaceExpansion || lineWidth >= justifyWidth * minimumFillForPartialJustify)) {
-        gapExpansion = Math.min(remaining / gapWidth, maximumSpaceExpansion);
+      // Fully justify ordinary wrapped lines, or retain natural gaps when forcing
+      // alignment would create distracting rivers. Never partially stretch a line.
+      if (remaining > 0.05 && gapWidth > 0 && remaining <= gapWidth * maximumSpaceExpansion) {
+        gapExpansion = remaining / gapWidth;
       }
     }
     let cursorX = x;
@@ -698,8 +736,7 @@ export async function generateProductPdf({
       }
       // For an unusually long title, preserve it rather than truncate silently.
       if (titleY + measure() > bottom) throw new Error('Judul atau subjudul terlalu panjang untuk cover PDF.');
-      setFillColor(pdf, COLORS.accent);
-      pdf.rect(margin, titleY - 5, 24, 1.2, 'F');
+      // The top accent band is sufficient; no rule may intersect the title glyphs.
       applyPdfFontStyle(pdf, fontsReady, { bold: true, serif: editorialFontsReady });
       pdf.setFontSize(titlePt);
       setTextColor(pdf, COLORS.ink);
@@ -1419,7 +1456,10 @@ export async function generateProductPdf({
       }
 
       case 'code': {
-        renderCodeBlock(block);
+        const table = premium && !block.isPromptBlock && /^(|text|plaintext|table|ascii)$/.test(block.lang)
+          ? parseAsciiGridTable(block.value) : undefined;
+        if (table) renderSingleBlock(table, nextBlock, isTopLevel);
+        else renderCodeBlock(block);
         break;
       }
 
