@@ -1019,3 +1019,33 @@ test('sectioned ASCII diagram renders the original labels and bullets as editori
     if(process.env.APF_EDITORIAL_FIXTURE_DIR)require('node:fs').writeFileSync(require('node:path').join(process.env.APF_EDITORIAL_FIXTURE_DIR,'section-'+format+'.pdf'),result.bytes);
   }
 });
+
+test('legacy cascading and directed two-column ASCII diagrams reflow into ordered vectors without changing the source', async () => {
+  const fence=String.fromCharCode(96).repeat(3);
+  const cascade=['[ AwalUnik ]','    ---> TahapSatu','        ---> TahapDua','            ---> TahapTiga','                ---> TahapEmpat'].join('\n');
+  const pair=['[ SumberUnik ]                [ TujuanUnik ]',
+      '   (BESAR)       =======>         (TERBATAS)',
+      '   DetailKiriSatu                 DetailKananSatu',
+      '   DetailKiriDua                  DetailKananDua',
+      '                                     ||',
+      '                                     \\/',
+      '                             [ PenghubungUnik ]',
+      '                                     ||',
+      '                                     \\/',
+      '                             [ HasilUnik ]'].join('\n');
+  const ambiguous='[ CabangA ]       [ CabangB ]\n       ?????\n[ CabangC ]';
+  const content='## Bab Visual\n\n'+[cascade,pair,ambiguous].map(value=>fence+'text\n'+value+'\n'+fence).join('\n\n');
+  for(const format of ['a4','mobile']){
+    const product=makeProduct({type:'ebook',title:'Diagram Alur',content});
+    const result=await generateProductPdf({product,brandName:'bundapintar.id',format});
+    const body=extractFixturePdfPages(result.bytes).join(' ');
+    for(const word of ['AwalUnik','TahapSatu','TahapDua','TahapTiga','TahapEmpat','SumberUnik','TujuanUnik','BESAR','TERBATAS','DetailKiriSatu','DetailKananSatu','DetailKiriDua','DetailKananDua','PenghubungUnik','HasilUnik','CabangA','CabangB','CabangC']) assert.ok(body.includes(word),format+' '+word);
+    assert.ok(!body.includes('--->'));
+    assert.ok(!body.includes('=======>'));
+    assert.ok(body.includes('?????'),'unknown content must survive');
+    assert.ok(body.indexOf('DetailKiriSatu')<body.indexOf('TujuanUnik'));
+    assert.ok(body.indexOf('DetailKananDua')<body.indexOf('PenghubungUnik'));
+    assert.equal(product.content,content);
+    if(process.env.APF_EDITORIAL_FIXTURE_DIR)require('node:fs').writeFileSync(require('node:path').join(process.env.APF_EDITORIAL_FIXTURE_DIR,'legacy-flow-'+format+'.pdf'),result.bytes);
+  }
+});

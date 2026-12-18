@@ -460,6 +460,48 @@ function parseSectionDiagram(value: string): SectionDiagram | undefined {
   return { title, parts };
 }
 
+type FlowNode = { title: string; details: string[] };
+
+// Only explicit right/down-directed sequences are eligible. All words stay in
+// their original order; indentation changes presentation, never relationships.
+function parseLegacyFlow(value: string): FlowNode[] | undefined {
+  const lines = value.trimEnd().split(/\r?\n/).filter(line => line.trim());
+  const first = /^\s*\[([^\]]+)\]\s*$/.exec(lines[0] ?? '');
+  if (first && lines.length >= 2 && lines.length <= 16) {
+    const steps = lines.slice(1).map(line => /^\s*-{2,}>\s*(\S.*?)\s*$/.exec(line));
+    if (steps.every(step => step !== null)) {
+      return [{ title: first[1].trim(), details: [] }, ...steps.map(step => ({ title: step![1], details: [] }))];
+    }
+  }
+  // A labelled two-column comparison linked A -> B, followed by arrows below B.
+  // Whitespace-separated detail columns are accepted only when both have content.
+  const pair = /^\s*\[([^\]]+)\]\s{2,}\[([^\]]+)\]\s*$/.exec(lines[0] ?? '');
+  if (!pair || lines.length < 6 || lines.length > 32) return;
+  const label = /^\s*(\([^)]+\))\s+=+>\s+(\([^)]+\))\s*$/.exec(lines[1] ?? '');
+  if (!label) return;
+  const nodes: FlowNode[] = [
+    { title: pair[1].trim(), details: [label[1]] },
+    { title: pair[2].trim(), details: [label[2]] },
+  ];
+  const rightStart = lines[0].indexOf('[', lines[0].indexOf(']') + 1);
+  let i = 2;
+  for (; i < lines.length && lines[i].trim() !== '||'; i++) {
+    const cells = lines[i].trim().split(/\s{2,}/);
+    if (cells.length !== 2 || cells.some(cell => !cell || /[\[\]|<>]/.test(cell))) return;
+    nodes[0].details.push(cells[0]);
+    nodes[1].details.push(cells[1]);
+  }
+  // Require the first downward arrow to be under the right-hand node.
+  if (i === lines.length || lines[i].indexOf('||') < rightStart - 3) return;
+  for (; i < lines.length; i += 3) {
+    if (lines[i]?.trim() !== '||' || lines[i + 1]?.trim() !== '\\/') return;
+    const step = /^\s*\[([^\]]+)\]\s*$/.exec(lines[i + 2] ?? '');
+    if (!step) return;
+    nodes.push({ title: step[1].trim(), details: [] });
+  }
+  return nodes.length >= 3 ? nodes : undefined;
+}
+
 function drawWrappedLines(
   pdf: jsPDF,
   fontsReady: boolean,
@@ -1146,6 +1188,56 @@ export async function generateProductPdf({
     return true;
   };
 
+  const renderFlowNodes = (nodes: FlowNode[]): boolean => {
+    const { usableWidth, bottomLimit } = getPageMetrics();
+    const fontPt = mobile ? 11 : 10.5;
+    const lineMm = ptToMm(fontPt) * 1.35;
+    const width = usableWidth - 9;
+    const x = margin + 4.5;
+    const wrap = (text: string, bold: boolean): { text: string; bold: boolean }[] => {
+      applyPdfFontStyle(pdf, fontsReady, { bold });
+      pdf.setFontSize(fontPt);
+      const lines: string[] = pdf.splitTextToSize(sanitizeTextForPdf(text), width - 8);
+      return lines.map(line => ({ text: line, bold }));
+    };
+    if (nodes.some(node => !node.title.trim())) return false;
+    const panels = nodes.map(node => {
+      const lines = [...wrap(node.title, true), ...node.details.flatMap(detail => wrap(detail, false))];
+      return { lines, height: lines.length * lineMm + 6 };
+    });
+    const fullHeight = bottomLimit - contentTopMm;
+    if (panels.some(panel => panel.height + 10 > fullHeight)) return false;
+    const total = panels.reduce((sum, panel) => sum + panel.height, 0) + (panels.length - 1) * 6 + 5;
+    if (total <= fullHeight) ensureSpace(total);
+    for (let index = 0; index < panels.length; index++) {
+      const panel = panels[index];
+      ensureSpace(panel.height + (index > 0 ? 6 : 0) + 3);
+      if (index > 0) {
+        const center = margin + usableWidth / 2;
+        setDrawColor(pdf, COLORS.accent);
+        pdf.setLineWidth(0.45);
+        pdf.line(center, y - 3, center, y + 1);
+        pdf.line(center - 1.5, y - 0.5, center, y + 1);
+        pdf.line(center + 1.5, y - 0.5, center, y + 1);
+        y += 6;
+      }
+      setFillColor(pdf, COLORS.accentSoft);
+      setDrawColor(pdf, COLORS.border);
+      pdf.setLineWidth(0.25);
+      pdf.roundedRect(x, y - 3, width, panel.height, 1.5, 1.5, 'FD');
+      panel.lines.forEach((line, row) => {
+        applyPdfFontStyle(pdf, fontsReady, { bold: line.bold });
+        pdf.setFontSize(fontPt);
+        setTextColor(pdf, line.bold ? COLORS.accent : COLORS.ink);
+        pdf.text(line.text, x + 4, y + 1.5 + row * lineMm);
+      });
+      y += panel.height;
+      pageHasBodyContent = true;
+    }
+    y += typography.code.blockAfterMm + 4;
+    return true;
+  };
+
   const renderCodeBlock = (block: Extract<DocumentBlock, { type: 'code' }>) => {
     const { usableWidth, bottomLimit } = getPageMetrics();
     const codeFontPt = typography.code.sizePt;
@@ -1157,45 +1249,16 @@ export async function generateProductPdf({
       ? parseSectionDiagram(block.value) : undefined;
     if (sectionDiagram && renderSectionDiagram(sectionDiagram)) return;
 
+    const legacyFlow = premium && !block.isPromptBlock && /^(|text|plaintext|diagram|flow|ascii)$/.test(block.lang)
+      ? parseLegacyFlow(block.value) : undefined;
+    if (legacyFlow && renderFlowNodes(legacyFlow)) return;
+
     // Explicit flow diagrams: only render unambiguous single-chain syntax as cards.
     // Any other code/ASCII remains unchanged rather than guessing its meaning.
     const chain = premium && !block.isPromptBlock && /^(diagram|flow)$/.test(block.lang)
       ? block.value.trim().split(/\s*(?:->|→)\s*/).map(value => value.trim()) : [];
-    if (chain.length >= 2 && chain.length <= 12 && chain.every(value => value && value.length <= 160 && !value.includes('\n'))) {
-      y += 5;
-      const nodeWidth = usableWidth - 10;
-      const x = margin + 5;
-      const fontPt = profile.bodyFontSizePt;
-      applyPdfFontStyle(pdf, fontsReady, { bold: true });
-      pdf.setFontSize(fontPt);
-      for (let index = 0; index < chain.length; index++) {
-        applyPdfFontStyle(pdf, fontsReady, { bold: true });
-        pdf.setFontSize(fontPt);
-        const lines: string[] = pdf.splitTextToSize(sanitizeTextForPdf(chain[index]), nodeWidth - 8);
-        const lineMm = ptToMm(fontPt) * 1.4;
-        const height = lines.length * lineMm + 7;
-        ensureSpace(height + (index < chain.length - 1 ? 8 : 3));
-        setFillColor(pdf, COLORS.accentSoft);
-        setDrawColor(pdf, COLORS.border);
-        pdf.roundedRect(x, y - 3, nodeWidth, height, 2, 2, 'FD');
-        applyPdfFontStyle(pdf, fontsReady, { bold: true });
-        pdf.setFontSize(fontPt);
-        setTextColor(pdf, COLORS.ink);
-        lines.forEach((line, row) => pdf.text(line, x + nodeWidth / 2, y + 2 + row * lineMm, { align: 'center' }));
-        y += height + 1;
-        pageHasBodyContent = true;
-        if (index < chain.length - 1) {
-          setDrawColor(pdf, COLORS.accent);
-          const center = margin + usableWidth / 2;
-          pdf.line(center, y - 3, center, y + 1);
-          pdf.line(center - 1.5, y - 0.5, center, y + 1);
-          pdf.line(center + 1.5, y - 0.5, center, y + 1);
-          y += 6;
-        }
-      }
-      y += typography.code.blockAfterMm;
-      return;
-    }
+    if (chain.length >= 2 && chain.length <= 12 && chain.every(value => value && value.length <= 160 && !value.includes('\n')) &&
+        renderFlowNodes(chain.map(title => ({ title, details: [] })))) return;
 
     if (block.isPromptBlock || profile.highlightPromptBlocks) {
       ensureSpace(18);
@@ -1486,7 +1549,7 @@ export async function generateProductPdf({
           alternateRowStyles: profile.inkLightChecklist
             ? { fillColor: [252, 251, 249] }
             : { fillColor: [COLORS.surface.r, COLORS.surface.g, COLORS.surface.b] },
-          columnStyles: stacked || legacyStacked ? { 0: { cellWidth: activeMetrics.usableWidth * (stacked ? 0.32 : 0.38), fontStyle: 'bold' }, 1: { cellWidth: activeMetrics.usableWidth * (stacked ? 0.68 : 0.62) } } : columnStyles,
+          columnStyles: stacked || legacyStacked ? { 0: { cellWidth: activeMetrics.usableWidth * 0.38, fontStyle: 'bold' }, 1: { cellWidth: activeMetrics.usableWidth * 0.62 } } : columnStyles,
           didDrawPage: () => {
             if (pdf.getNumberOfPages() > tableStartPage) drawRunningHeader();
           },
