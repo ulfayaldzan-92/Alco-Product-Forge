@@ -1,3 +1,4 @@
+import type { ContentApproval } from './lib/contentQuality';
 import { editorialKitKey } from './lib/editorialBrandKit';
 /**
  * @license
@@ -798,7 +799,7 @@ export default function App() {
     return { productId: nextWork.reservedProductId };
   };
 
-  const confirmProductionItemReady = async (itemId: string, reviewKey?: string) => {
+  const confirmProductionItemReady = async (itemId: string, reviewKey?: string, contentApproval?:ContentApproval) => {
     invariant(activeProject?.productionWorkspace, 'Workspace produksi tidak tersedia.');
     const projectId = activeProject.id;
     const revisionId = activeProject.productionWorkspace.active;
@@ -808,7 +809,7 @@ export default function App() {
       const revision = row.productionWorkspace.revisions[revisionId];
       const currentWork = revision.items[itemId];
       const itemMeta = revision.envelope.payload.items.find(item => item.itemId === itemId);
-      const confirmed = await confirmResult(row, currentWork, snapshot.products, itemMeta, reviewKey);
+      const confirmed = await confirmResult(row, currentWork, snapshot.products, itemMeta, reviewKey, contentApproval);
       return {
         ...snapshot,
         projects: snapshot.projects.map(x =>

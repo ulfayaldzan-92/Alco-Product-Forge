@@ -1,3 +1,4 @@
+import { ContentQualityPanel } from './ContentQualityPanel';
 import { EditorialQualityPanel } from './EditorialQualityPanel';
 /**
  * @license
@@ -322,6 +323,7 @@ export const ProductLibrary: React.FC<ProductLibraryProps> = ({
                   </div>
                 </div>
 
+                {selectedProduct.type === "ebook" && <ContentQualityPanel key={selectedProduct.id+"-content"} product={selectedProduct} brand={activeProject.brandIntelligence} disabled={exportingLibrary}/>}
                 {selectedProduct.type === "ebook" && <EditorialQualityPanel key={selectedProduct.id} product={selectedProduct} brand={activeProject.brandIntelligence} disabled={exportingLibrary}/>}
                 {/* Operations */}
                 <div className="flex flex-wrap gap-2">

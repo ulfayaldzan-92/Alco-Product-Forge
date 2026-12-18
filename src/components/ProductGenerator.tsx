@@ -1,3 +1,5 @@
+import { ContentQualityPanel } from './ContentQualityPanel';
+import type { ContentApproval } from '../lib/contentQuality';
 import { EditorialQualityPanel } from './EditorialQualityPanel';
 import { editorialVisualPrompt } from '../lib/editorialBrandKit';
 /**
@@ -108,7 +110,7 @@ interface ProductGeneratorProps {
   onSaveDesktopOutput?: DesktopProductOutputSaver;
   productionItem?: ProductionGeneratorItem;
   onPrepareProduction?: (itemId: string, productType: ProductType) => Promise<{ productId: string }>;
-  onConfirmReady?: (itemId: string, reviewKey?:string) => Promise<void>;
+  onConfirmReady?: (itemId: string, reviewKey?:string, contentApproval?:ContentApproval) => Promise<void>;
   onStartReplacement?: (itemId: string) => Promise<void>;
   onSelectNextItem?: (itemId: string) => void;
   onExitProductionItem?: () => void;
@@ -172,6 +174,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
   const [generatedProduct, setGeneratedProduct] = useState<Product | null>(productionItem?.saved ?? null);
   const [activeSubTab, setActiveSubTab] = useState<'content' | 'marketing' | 'assets'>('content');
   const [actionBusy, setActionBusy] = useState(false);
+  const [contentApproval,setContentApproval]=useState<ContentApproval|undefined>();
   const [editorialReviewKey, setEditorialReviewKey] = useState<string|undefined>();
   const [qcErrorMessage, setQcErrorMessage] = useState<string | null>(null);
 
@@ -224,7 +227,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
     setActionBusy(true);
     setQcErrorMessage(null);
     try {
-      await onConfirmReady(productionItem.itemId,editorialReviewKey);
+      await onConfirmReady(productionItem.itemId,editorialReviewKey,contentApproval);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Gagal mengonfirmasi hasil siap.';
       setQcErrorMessage(message);
@@ -818,7 +821,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                   type="button"
                   disabled={isGeneratingAny}
                   onClick={() => void handleConfirmReadyClick()}
-                  title={generatedProduct?.type === "ebook" ? "Jalankan Editorial QC dan tinjau kedua PDF di panel ebook terlebih dahulu" : undefined}
+                  title={generatedProduct?.type === "ebook" ? "Selesaikan Content QC dan Editorial QC pada panel ebook terlebih dahulu" : undefined}
                   className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                     productionItem.status === 'ready'
                       ? 'border border-[#10B981]/30 bg-[#10B981]/10 text-[#10B981] hover:bg-[#10B981]/20'
@@ -1503,6 +1506,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                     </button>
                   </div>
 
+                  {generatedProduct.type === "ebook" && <ContentQualityPanel key={generatedProduct.id+"-content"} product={generatedProduct} brand={activeProject.brandIntelligence} scope={productionItem} onReview={productionItem ? setContentApproval : undefined} disabled={isGeneratingAny}/>}
                   {generatedProduct.type === "ebook" && <EditorialQualityPanel key={generatedProduct.id} product={generatedProduct} brand={activeProject.brandIntelligence} onReview={productionItem ? setEditorialReviewKey : undefined} disabled={isGeneratingAny}/>}
                   {/* Operational Export Actions */}
                   <div className="flex flex-wrap gap-2">

@@ -1,3 +1,4 @@
+import { runContentQC, approveContentReport, type ContentApproval, type ContentQCReport } from './contentQuality';
 import { runEditorialQC, approveEditorialReport, editorialQCKey, type EditorialQCReport } from './editorialQuality';
 import { readOfferHandoff } from "./offerHandoff";
 import { canonical, fingerprint, invariant, productTypes, readPlan, sha,
@@ -10,7 +11,7 @@ import type { SavedReport } from "./productionReport";
 export type CommitProduction = (prepare: (snapshot: ForgeBackup) => ForgeBackup | Promise<ForgeBackup>) => Promise<ForgeBackup>;
 export type Decision = { fulfillment: Fulfillment; productType?: ProductionType; productId?: string; externalNote?: string };
 export type WorkItem = Decision & {
-  status: ItemStatus; reservedProductId?: string; resultRevisionId?: string; resultFingerprint?: string; editorialQC?: EditorialQCReport;
+  status: ItemStatus; reservedProductId?: string; resultRevisionId?: string; resultFingerprint?: string; editorialQC?: EditorialQCReport; contentQC?: ContentQCReport;
 };
 export type WorkRevision = {
   envelope: Envelope<Plan>; checksum: string; items: Record<string, WorkItem>;
@@ -156,7 +157,7 @@ export function startProduction(item: WorkItem) {
 export function startReplacement(item: WorkItem) {
   invariant(item.fulfillment === "produce_apf" && item.status === "needs_review" && item.reservedProductId,
     "Produksi pengganti hanya tersedia untuk hasil APF yang perlu direview.");
-  const { productId, reservedProductId, resultRevisionId, resultFingerprint, editorialQC, ...decision } = item;
+  const { productId, reservedProductId, resultRevisionId, resultFingerprint, editorialQC, contentQC, ...decision } = item;
   return startProduction(decision);
 }
 
@@ -177,8 +178,9 @@ export async function confirmResult(
   project: Project,
   item: WorkItem,
   products: Product[],
-  itemMeta?: Pick<Item, "itemId" | "title">,
+  itemMeta?: Pick<Item, "itemId" | "title"> & {description?:string},
   reviewKey?: string,
+  contentApproval?: ContentApproval,
 ) {
   const activeRevision = project.productionWorkspace
     ? project.productionWorkspace.revisions[project.productionWorkspace.active]
@@ -191,7 +193,7 @@ export async function confirmResult(
           const matchedItem = matchedEntry
             ? activeRevision.envelope.payload.items.find(planItem => planItem.itemId === matchedEntry[0])
             : undefined;
-          return matchedItem ? { itemId: matchedItem.itemId, title: matchedItem.title } : undefined;
+          return matchedItem ? { itemId: matchedItem.itemId, title: matchedItem.title, description: matchedItem.description } : undefined;
         })()
       : undefined);
 
@@ -206,9 +208,10 @@ export async function confirmResult(
 
   const product = productForItem(project.id, item, products);
   invariant(item.fulfillment === "external" ? item.externalNote?.trim() : product, "Hasil aktual belum tersimpan atau bukti eksternal belum tersedia.");
+  const contentQC = product?.type === "ebook" ? approveContentReport(await runContentQC(product,project.brandIntelligence,resolvedMeta),contentApproval) : undefined;
   if (product?.type === 'ebook') invariant(reviewKey && reviewKey===await editorialQCKey(product,project.brandIntelligence),'Jalankan Editorial QC dan konfirmasi kedua PDF terbaru terlebih dahulu.');
   const editorialQC = product?.type === "ebook" ? approveEditorialReport((await runEditorialQC(product,project.brandIntelligence)).report,reviewKey) : undefined;
   const hash = await resultFingerprint(item, product);
-  return { ...item, editorialQC, status: "ready" as const, ...(product ? { productId: product.id } : {}),
-    resultFingerprint: hash, resultRevisionId: item.resultFingerprint === hash && item.resultRevisionId && (product?.type !== 'ebook' || item.editorialQC?.key === editorialQC?.key) ? item.resultRevisionId : crypto.randomUUID() };
+  return { ...item, editorialQC, contentQC, status: "ready" as const, ...(product ? { productId: product.id } : {}),
+    resultFingerprint: hash, resultRevisionId: item.resultFingerprint === hash && item.resultRevisionId && (product?.type !== 'ebook' || item.editorialQC?.key === editorialQC?.key && item.contentQC?.key === contentQC?.key) ? item.resultRevisionId : crypto.randomUUID() };
 }
