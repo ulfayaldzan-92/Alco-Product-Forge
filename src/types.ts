@@ -49,6 +49,13 @@ export interface Project {
   updatedAt: number;
 }
 
+export interface EditorialIllustration {
+  anchorId: string;
+  contextKey: string;
+  caption: string;
+  dataUrl: string;
+}
+
 export interface Product {
   id: string;
   projectId: string;
@@ -61,6 +68,7 @@ export interface Product {
   videoUrl: string | null;
   marketingKit: string | null;
   illustrations: string[];
+  editorialIllustrations?: EditorialIllustration[];
 }
 
 export interface ProductFamily {

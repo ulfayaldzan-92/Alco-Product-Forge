@@ -168,6 +168,7 @@ export function resultFingerprint(item: WorkItem, product?: Product) {
   return fingerprint(product ? {
     id: product.id, type: product.type, title: product.title, content: product.content, marketingKit: product.marketingKit,
     coverImage: product.coverImage, audioUrl: product.audioUrl, videoUrl: product.videoUrl, illustrations: product.illustrations,
+    ...(product.editorialIllustrations?.length ? { editorialIllustrations: product.editorialIllustrations } : {}),
   } : { note: item.externalNote });
 }
 

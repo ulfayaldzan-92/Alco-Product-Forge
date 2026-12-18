@@ -58,6 +58,7 @@ import { findNextProductionItem, groupProductionItems } from './lib/productionUi
 import { invariant, canonical } from './lib/productionWire';
 import { ProductFamilyGenerator } from './components/ProductFamilyGenerator';
 import { ProductLibrary } from './components/ProductLibrary';
+import { applyEditorialIllustrationUpdate } from './lib/editorialIllustration';
 import { AlcoLicenseModal } from './components/AlcoLicenseModal';
 import { 
   getDeviceId, 
@@ -669,6 +670,29 @@ export default function App() {
   };
 
   // CRUD Products operations
+  const saveEditorialIllustrations = async (before: Product, next: Product): Promise<Product> => {
+    const saved = await commitProduction(snapshot => {
+      const existing = snapshot.products.find(product => product.id === before.id);
+      invariant(existing, 'Produk tidak ditemukan.');
+      const updated = applyEditorialIllustrationUpdate(existing, before, next);
+      const projects = snapshot.projects.map(project => {
+        const ws = project.productionWorkspace;
+        if (!ws) return project;
+        let result = project;
+        for (const [itemId, item] of Object.entries(ws.revisions[ws.active].items)) {
+          if (item.status === 'ready' && (item.productId === updated.id || item.reservedProductId === updated.id)) {
+            result = updateWorkItem(result, ws.active, itemId, current => ({ ...current, status: 'needs_review' }));
+          }
+        }
+        return result;
+      });
+      return {...snapshot, projects, products:snapshot.products.map(product => product.id === updated.id ? updated : product)};
+    });
+    const product = saved.products.find(item => item.id === before.id);
+    invariant(product, 'Produk tidak ditemukan setelah penyimpanan.');
+    return product;
+  };
+
   const handleSaveProduct = (product: Product) => {
     if (productionBusy.current) throw new Error("Tunggu penyimpanan workspace produksi selesai.");
     setProducts(prev => {
@@ -1195,6 +1219,7 @@ export default function App() {
                       onOpenReportModal={selectedWork ? () => setShowReportModal(true) : undefined}
                       isProductionBusy={isProductionBusy}
                       onSaveNewProduct={selectedWork ? product => saveProductionProduct(selectedWork, product) : handleSaveProduct}
+                      onSaveEditorialIllustrations={saveEditorialIllustrations}
                       onSaveDesktopOutput={desktopDatabase ? saveDesktopProductOutput : undefined}
                       showNotification={showNotification}
                       waitWithCountdown={waitWithCountdown}
@@ -1235,6 +1260,7 @@ export default function App() {
                       activeProject={activeProject}
                       products={products}
                       onDeleteProduct={handleDeleteProduct}
+                      onSaveEditorialIllustrations={saveEditorialIllustrations}
                       onSaveDesktopOutput={desktopDatabase ? saveDesktopProductOutput : undefined}
                       showNotification={showNotification}
                     />

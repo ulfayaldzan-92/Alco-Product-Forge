@@ -29,6 +29,7 @@ import {
 import { Project, ProductType, Product } from '../types';
 import { UnifiedDocumentPreview } from './UnifiedDocumentPreview';
 import { ProductPdfPreview, useProductPdfPreview } from './ProductPdfPreview';
+import { EditorialIllustrationPanel, type SaveEditorialIllustrations } from './EditorialIllustrationPanel';
 import {
   generateProductDocx,
   generatePromptPackText,
@@ -45,6 +46,7 @@ interface ProductLibraryProps {
   activeProject: Project;
   products: Product[];
   onDeleteProduct: (id: string) => void;
+  onSaveEditorialIllustrations?: SaveEditorialIllustrations;
   onSaveDesktopOutput?: DesktopProductOutputSaver;
   showNotification: (msg: string, type: 'success' | 'error' | 'info') => void;
 }
@@ -64,6 +66,7 @@ export const ProductLibrary: React.FC<ProductLibraryProps> = ({
   activeProject,
   products,
   onDeleteProduct,
+  onSaveEditorialIllustrations,
   onSaveDesktopOutput,
   showNotification
 }) => {
@@ -409,6 +412,7 @@ export const ProductLibrary: React.FC<ProductLibraryProps> = ({
                 
                 {previewTab === 'content' ? (
                   <div className="space-y-6">
+                    {selectedProduct.type === 'ebook' && onSaveEditorialIllustrations && <EditorialIllustrationPanel key={selectedProduct.id} product={selectedProduct} brand={activeProject.brandIntelligence} disabled={exportingLibrary} onSave={onSaveEditorialIllustrations} onSaved={product => setSelectedProduct(current => current?.id === product.id ? product : current)} notify={showNotification}/>}
                     {/* Cover Frame representation in library if available */}
                     {selectedProduct.coverImage && (
                       <div className="flex gap-4 items-center p-4 bg-[var(--surface2)] rounded-xl border border-[var(--border)]">

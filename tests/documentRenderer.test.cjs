@@ -1049,3 +1049,37 @@ test('legacy cascading and directed two-column ASCII diagrams reflow into ordere
     if(process.env.APF_EDITORIAL_FIXTURE_DIR)require('node:fs').writeFileSync(require('node:path').join(process.env.APF_EDITORIAL_FIXTURE_DIR,'legacy-flow-'+format+'.pdf'),result.bytes);
   }
 });
+
+test('contextual illustration is saved once and placed in the matching chapter in A4 and HP; stale assets are not rendered',async()=>{
+  const {getIllustrationTargets,buildIllustrationPrompt,withEditorialIllustration,applyEditorialIllustrationUpdate}=require('../src/lib/editorialIllustration.ts');
+  const paragraph='Ini adalah uraian panjang yang berisi konteks materi untuk membuat ilustrasi yang relevan dengan bab yang sedang dibaca.';
+  const content='## Bab A\n\nAwalUnik '+paragraph+'\n\n## Bab B\n\nAkhirUnik '+paragraph;
+  const product=makeProduct({type:'ebook',title:'Ilustrasi Kontekstual',content});
+  const targets=getIllustrationTargets(product);assert.equal(targets.length,2);
+  assert.ok(buildIllustrationPrompt(product,{brand_name:'bundapintar.id',target_audience:'keluarga'},targets[0]).includes('sage green'));
+  const {encode}=require('fast-png');
+  const dataUrl='data:image/png;base64,'+Buffer.from(encode({width:80,height:50,channels:3,depth:8,data:new Uint8Array(80*50*3).fill(170)})).toString('base64');
+  const asset={anchorId:targets[0].anchorId,contextKey:targets[0].contextKey,caption:'IlustrasiBabUnik',dataUrl};
+  const updated=withEditorialIllustration(product,asset);
+  assert.equal(updated.content,content);
+  assert.equal(withEditorialIllustration(updated,asset).editorialIllustrations.length,1);
+  assert.equal(applyEditorialIllustrationUpdate({...product,marketingKit:'baru'},product,updated).marketingKit,'baru');
+  assert.throws(()=>applyEditorialIllustrationUpdate({...product,content:content+' berubah'},product,updated),/berubah/);
+  for(const format of ['a4','mobile']){
+    const result=await generateProductPdf({product:updated,brandName:'bundapintar.id',format});
+    const body=extractFixturePdfPages(result.bytes).filter(page=>!page.includes('Daftar Isi')).join(' ');
+    assert.ok(body.indexOf('AwalUnik')<body.indexOf('IlustrasiBabUnik'));
+    assert.ok(body.indexOf('IlustrasiBabUnik')<body.indexOf('AkhirUnik'));
+    assert.equal(body.split('IlustrasiBabUnik').length-1,1);
+    assert.ok(!body.includes('Ilustrasi Pendukung'));
+    const stale={...updated,content:content.replace('AwalUnik','AwalBerubah')};
+    const staleResult=await generateProductPdf({product:stale,brandName:'bundapintar.id',format});
+    assert.ok(!extractFixturePdfPages(staleResult.bytes).join(' ').includes('IlustrasiBabUnik'));
+  }
+  const {createProductPdfArtifactLoader}=require('../src/lib/documentPdf.ts');
+  let n=0;const loader=createProductPdfArtifactLoader(async()=>({bytes:Uint8Array.of(++n),filename:'x.pdf',pageCount:1}));
+  const opts={product:updated,brandName:'Bunda Pintar'};
+  const a=loader(opts); const b=loader(opts);assert.equal(a,b);
+  updated.editorialIllustrations[0].caption='Caption Baru';
+  assert.notEqual(loader(opts),a);
+});

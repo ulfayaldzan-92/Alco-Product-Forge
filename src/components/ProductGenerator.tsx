@@ -57,6 +57,7 @@ import {
   type TemplatePeriod,
 } from '../lib/productProfiles';
 import { ProductPdfPreview, useProductPdfPreview } from './ProductPdfPreview';
+import { EditorialIllustrationPanel, type SaveEditorialIllustrations } from './EditorialIllustrationPanel';
 import {
   generateProductDocx,
   generatePromptPackText,
@@ -101,6 +102,7 @@ interface ProductGeneratorProps {
   appState: AppState;
   setAppState: React.Dispatch<React.SetStateAction<AppState>>;
   onSaveNewProduct: (product: Product) => void | Promise<void>;
+  onSaveEditorialIllustrations?: SaveEditorialIllustrations;
   onSaveDesktopOutput?: DesktopProductOutputSaver;
   productionItem?: ProductionGeneratorItem;
   onPrepareProduction?: (itemId: string, productType: ProductType) => Promise<{ productId: string }>;
@@ -132,6 +134,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
   appState,
   setAppState,
   onSaveNewProduct,
+  onSaveEditorialIllustrations,
   onSaveDesktopOutput,
   productionItem,
   onPrepareProduction,
@@ -1655,6 +1658,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                       <Wand2 className="w-4 h-4 text-[var(--accent)]" /> Aset Produk &amp; Handoff Launch
                     </h3>
 
+                    {generatedProduct.type === 'ebook' && onSaveEditorialIllustrations && <EditorialIllustrationPanel key={generatedProduct.id} product={generatedProduct} brand={activeProject.brandIntelligence} disabled={isGeneratingAny} onSave={onSaveEditorialIllustrations} onSaved={setGeneratedProduct} notify={showNotification}/>}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       
                       {/* Graphics Assets */}

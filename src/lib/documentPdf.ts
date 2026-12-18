@@ -5,6 +5,7 @@
 
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import { illustrationTargetsFromBlocks, matchingIllustration } from './editorialIllustration';
 import type { Product } from '../types';
 import {
   inlinesToPlainText,
@@ -1691,8 +1692,26 @@ export async function generateProductPdf({
   };
 
   const renderBlocks = tocPageNumber !== null ? removeStaticNavigation(bodyBlocks) : bodyBlocks;
+  const targets = premium ? illustrationTargetsFromBlocks(docModel.blocks) : [];
+  const anchored = new Map(targets.flatMap(target => {
+    const asset = (product.editorialIllustrations ?? []).find(item => matchingIllustration(item, target));
+    return asset && decodeDataUrlImage(asset.dataUrl) ? [[target.anchorId, {target, asset}] as const] : [];
+  }));
+  const renderedEditorialImages = new Set<string>();
+  let pending: (typeof anchored extends Map<string, infer T> ? T : never) | undefined;
   for (let i = 0; i < renderBlocks.length; i++) {
-    renderSingleBlock(renderBlocks[i], renderBlocks[i + 1], true);
+    const block = renderBlocks[i];
+    if (block.type === 'heading') {
+      if (pending && block.depth <= pending.target.depth) pending = undefined;
+      pending = anchored.get(block.id) ?? pending;
+    }
+    renderSingleBlock(block, renderBlocks[i + 1], true);
+    if (pending && block.type === 'paragraph') {
+      const asset = pending.asset;
+      renderSingleBlock({type:'image',url:asset.dataUrl,safe:true,alt:asset.caption}, renderBlocks[i+1]);
+      renderedEditorialImages.add(asset.dataUrl);
+      pending = undefined;
+    }
   }
 
   // Saved assets without a semantic position are placed in a dedicated appendix;
@@ -1700,6 +1719,7 @@ export async function generateProductPdf({
   if (premium) {
     const usedImages = new Set(docModel.blocks.filter((block): block is Extract<DocumentBlock, { type: 'image' }> => block.type === 'image').map(block => block.url));
     if (product.coverImage) usedImages.add(product.coverImage);
+    for (const url of renderedEditorialImages) usedImages.add(url);
     const images = [...new Set(product.illustrations ?? [])].filter(url => !usedImages.has(url) && !!decodeDataUrlImage(url));
     if (images.length) {
       const title = 'Ilustrasi Pendukung';
@@ -1838,10 +1858,10 @@ export interface PdfArtifact {
 export function createProductPdfArtifactLoader(render = generateProductPdf) {
   let cached: { inputs: unknown[]; result: Promise<PdfArtifact> } | undefined;
   return (options: PdfExportOptions): Promise<PdfArtifact> => {
-    const snapshot = { ...options, product: { ...options.product, illustrations: [...(options.product.illustrations ?? [])] } };
+    const snapshot = { ...options, product: { ...options.product, illustrations: [...(options.product.illustrations ?? [])], editorialIllustrations: (options.product.editorialIllustrations ?? []).map(asset => ({...asset})) } };
     const { product, brandName, niche, watermark } = snapshot;
     const inputs = [product.id, product.type, product.title, product.content, product.coverImage,
-      brandName, niche, watermark, snapshot.format ?? 'a4', ...(product.illustrations ?? [])];
+      brandName, niche, watermark, snapshot.format ?? 'a4', ...(product.illustrations ?? []), ...(product.editorialIllustrations ?? []).flatMap(asset => [asset.anchorId,asset.contextKey,asset.caption,asset.dataUrl])];
     const previous = cached;
     if (previous && inputs.length === previous.inputs.length && inputs.every((input, index) => input === previous.inputs[index])) return previous.result;
     const result = render(snapshot).then(({ bytes, filename, pageCount }) => ({
