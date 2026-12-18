@@ -536,6 +536,10 @@ function drawWrappedLines(
 
   for (const line of lines) {
     let gapExpansion = 0;
+    let trackingMm = 0;
+    // Never track links, code, punctuation, combining marks or the final word.
+    // Track only interior Latin letters; the last glyph retains its natural width.
+    const trackSlots = (token: InlineRunToken, index: number) => index < line.tokens.length-1 && !token.isWhitespace && !token.mono && !token.link && !token.strike && /^[\p{Script=Latin}]+$/u.test(token.text) ? Math.max(0,token.text.length-1) : 0;
     if (justification && line.wrapped) {
       const { width: justifyWidth, maximumSpaceExpansion } = justification;
       let lineWidth = 0;
@@ -550,13 +554,20 @@ function drawWrappedLines(
       // Fully justify ordinary wrapped lines, or retain natural gaps when forcing
       // alignment would create distracting rivers. Never partially stretch a line.
       if (remaining > 0.05 && gapWidth > 0 && remaining <= gapWidth * maximumSpaceExpansion) {
-        gapExpansion = remaining / gapWidth;
+        const slots = line.tokens.reduce((sum, token,index)=>sum+trackSlots(token,index),0);
+        // Share only the unusually wide part of a justified gap with tiny
+        // letter spacing (at most 1.5% of em); retain the previous hard cap.
+        const excess = Math.max(0,remaining-gapWidth*0.85);
+        trackingMm = slots>0?Math.min(ptToMm(fontSizePt)*0.015,excess/slots):0;
+        gapExpansion = Math.max(0,(remaining-trackingMm*slots)/gapWidth);
       }
     }
     let cursorX = x;
-    for (const token of line.tokens) {
+    for (const [tokenIndex,token] of line.tokens.entries()) {
       applyPdfFontStyle(pdf, fontsReady, token);
-      const textWidth = pdf.getTextWidth(token.text);
+      const naturalWidth = pdf.getTextWidth(token.text);
+      const slots = trackSlots(token,tokenIndex);
+      const textWidth = naturalWidth + trackingMm*slots;
 
       if (token.mono && !token.isWhitespace) {
         setFillColor(pdf, BASE_COLORS.codeBg);
@@ -566,7 +577,7 @@ function drawWrappedLines(
         cursorX += textWidth + 1.2;
       } else {
         setTextColor(pdf, token.link ? BASE_COLORS.link : color);
-        pdf.text(token.text, cursorX, cursorY);
+        pdf.text(token.text, cursorX, cursorY, {charSpace: slots ? trackingMm : 0});
         if (token.link && !token.isWhitespace) {
           setDrawColor(pdf, BASE_COLORS.link);
           pdf.setLineWidth(0.2);
@@ -801,32 +812,25 @@ export async function generateProductPdf({
     coverPageNumber = 1;
     const { pageWidth, pageHeight } = getPageMetrics();
 
-    // Text and image share the same bounded cover composition for ebook editions.
+    // Real type above a proportional artwork, with a complete typographic fallback.
     if (premium) {
+      const width = pageWidth - margin * 2;
+      const bottom = pageHeight - margin;
+      const gap = mobile ? 6 : 10;
       setFillColor(pdf, COLORS.surface);
       pdf.rect(0, 0, pageWidth, pageHeight, 'F');
       setFillColor(pdf, COLORS.accent);
-      pdf.rect(0, 0, pageWidth, mobile ? 4 : 6, 'F');
+      pdf.rect(0, 0, pageWidth, mobile ? 3 : 5, 'F');
       applyPdfFontStyle(pdf, fontsReady, { bold: true });
       pdf.setFontSize(typography.supporting.coverBrandPt);
       setTextColor(pdf, COLORS.accent);
-      pdf.text(fitSingleLine(displayBrand || profile.label, pageWidth - margin * 2), margin, margin + 6);
-      let titleY = margin + (mobile ? 26 : 39);
-      if (decodedCover) {
-        const aspect = decodedCover.width / decodedCover.height;
-        const maxW = pageWidth - margin * 2;
-        const maxH = pageHeight * (mobile ? 0.27 : 0.43);
-        const drawW = Math.min(maxW, maxH * aspect);
-        const drawH = drawW / aspect;
-        const imgY = margin + 13;
-        try {
-          pdf.addImage(decodedCover.dataUrl, decodedCover.format, (pageWidth - drawW) / 2, imgY, drawW, drawH, undefined, 'FAST');
-          titleY = imgY + drawH + (mobile ? 9 : 14);
-        } catch { imageFallbacks++; /* text cover remains usable */ }
-      }
-      const width = pageWidth - margin * 2;
-      const bottom = pageHeight - margin - 13;
-      let titlePt = decodedCover ? typography.cover.imageTitlePt : typography.cover.textTitlePt;
+      pdf.text(fitSingleLine(displayBrand || profile.label, width), margin, margin + 5);
+      setDrawColor(pdf, COLORS.border);
+      pdf.setLineWidth(0.3);
+      pdf.line(margin, margin + 10, pageWidth - margin, margin + 10);
+
+      const top = margin + (mobile ? 19 : 23);
+      let titlePt: number = mobile ? 23 : 31;
       let nichePt = typography.cover.textNichePt;
       let titleLines: string[] = [];
       let nicheLines: string[] = [];
@@ -837,27 +841,52 @@ export async function generateProductPdf({
         applyPdfFontStyle(pdf, fontsReady, {});
         pdf.setFontSize(nichePt);
         nicheLines = displayNiche ? pdf.splitTextToSize(displayNiche, width) : [];
-        return ptToMm(titlePt) * 1.25 * titleLines.length + (nicheLines.length ? 5 + ptToMm(nichePt) * 1.3 * nicheLines.length : 0);
+        return ptToMm(titlePt) * 1.23 * titleLines.length + (nicheLines.length ? gap + ptToMm(nichePt) * 1.35 * nicheLines.length : 0);
       };
-      while (titleY + measure() > bottom && (titlePt > 10 || nichePt > 8)) {
+      // Reserve space for artwork, but preserve the entire title even for long metadata.
+      const textBottom = bottom - (decodedCover ? pageHeight * 0.30 : pageHeight * 0.18);
+      while (top + measure() > textBottom && (titlePt > (mobile ? 16 : 20) || nichePt > 9)) {
+        if (titlePt > (mobile ? 16 : 20)) titlePt -= 0.5;
+        if (nichePt > 9) nichePt -= 0.25;
+      }
+      while (top + measure() > bottom - 12 && (titlePt > 10 || nichePt > 8)) {
         if (titlePt > 10) titlePt -= 0.5;
         if (nichePt > 8) nichePt -= 0.25;
       }
-      // For an unusually long title, preserve it rather than truncate silently.
-      if (titleY + measure() > bottom) throw new Error('Judul atau subjudul terlalu panjang untuk cover PDF.');
-      // The top accent band is sufficient; no rule may intersect the title glyphs.
+      const textHeight = measure();
+      if (top + textHeight > bottom - 12) throw new Error('Judul atau subjudul terlalu panjang untuk cover PDF.');
+      const textTop = decodedCover ? top : top + Math.max(0, (textBottom - top - textHeight) * 0.38);
+      const titleLineHeight = ptToMm(titlePt) * 1.23;
       applyPdfFontStyle(pdf, fontsReady, { bold: true, serif: editorialFontsReady });
       pdf.setFontSize(titlePt);
       setTextColor(pdf, COLORS.ink);
-      const titleLineHeight = ptToMm(titlePt) * 1.25;
-      titleLines.forEach((line, index) => pdf.text(line, margin, titleY + index * titleLineHeight));
+      titleLines.forEach((line, index) => pdf.text(line, margin, textTop + ptToMm(titlePt) + index * titleLineHeight));
       applyPdfFontStyle(pdf, fontsReady, {});
       pdf.setFontSize(nichePt);
       setTextColor(pdf, COLORS.muted);
-      nicheLines.forEach((line, index) => pdf.text(line, margin, titleY + titleLines.length * titleLineHeight + 5 + index * ptToMm(nichePt) * 1.3));
+      nicheLines.forEach((line, index) => pdf.text(line, margin, textTop + titleLines.length * titleLineHeight + gap + ptToMm(nichePt) + index * ptToMm(nichePt) * 1.35));
+
+      const artTop = textTop + textHeight + gap;
+      const artBottom = bottom - 12;
+      if (decodedCover && artBottom - artTop >= 9) {
+        const aspect = decodedCover.width / decodedCover.height;
+        const drawW = Math.min(width, (artBottom - artTop) * aspect);
+        const drawH = drawW / aspect;
+        try {
+          pdf.addImage(decodedCover.dataUrl, decodedCover.format, margin + (width - drawW) / 2,
+            artBottom - drawH, drawW, drawH, undefined, 'FAST');
+        } catch { imageFallbacks++; }
+      } else if (decodedCover) imageFallbacks++;
+      // A quiet publisher-style footer also completes covers without supplied artwork.
+      setFillColor(pdf, COLORS.accentSoft);
+      pdf.rect(0, bottom - 3, pageWidth, pageHeight - bottom + 3, 'F');
       setDrawColor(pdf, COLORS.accent);
-      pdf.setLineWidth(0.6);
-      pdf.line(margin, pageHeight - margin, pageWidth - margin, pageHeight - margin);
+      pdf.setLineWidth(0.45);
+      pdf.line(margin, bottom - 3, pageWidth - margin, bottom - 3);
+      applyPdfFontStyle(pdf, fontsReady, { bold: true });
+      pdf.setFontSize(typography.supporting.coverBadgePt);
+      setTextColor(pdf, COLORS.accent);
+      pdf.text(profile.label, margin, bottom + (mobile ? 3 : 5));
     } else if (decodedCover) {
       // Cream editorial cover with proportional centered cover graphic (no image stretching!)
       setFillColor(pdf, COLORS.surface);
@@ -1395,11 +1424,16 @@ export async function generateProductPdf({
           return;
         }
 
-        // Major section break for multi-chapter ebooks / mini-courses
+        const major=explicitChapter.test(cleanHeading.trim());
+        const backMatter=/^(?:penutup|kesimpulan|daftar pustaka|referensi|bibliografi|lampiran|appendix|conclusion|references)(?:\s*[:.]|$)/i.test(cleanHeading.trim());
+        if(isTopLevel && major && (block.depth===2||block.depth===3)) insideExplicitChapter=true;
+        const headingDepth = isTopLevel && explicitChapterMode && (block.depth===2||block.depth===3) ? (major||backMatter?2:insideExplicitChapter?3:block.depth) : block.depth;
+
+        // Major section break for actual chapters, never mislabeled subsections.
         if (
           isTopLevel &&
           profile.pageBreakBeforeMajorSections &&
-          block.depth === 2
+          headingDepth === 2
         ) {
           chapterHeadingSeenCount++;
           if (chapterHeadingSeenCount > 1 && pageHasBodyContent) {
@@ -1407,7 +1441,7 @@ export async function generateProductPdf({
           }
         }
 
-        const fontSizePt = typography.heading.sizePt[block.depth];
+        const fontSizePt = typography.heading.sizePt[headingDepth];
         const lines = wrapInlineNodes(
           pdf,
           fontsReady,
@@ -1421,34 +1455,30 @@ export async function generateProductPdf({
         const minFollowMm = estimateFollowHeight(nextBlock);
 
         // Orphan heading prevention
-        const before = y > contentTopMm + 1 ? (block.depth <= 2 ? typography.heading.majorBeforeMm : typography.heading.minorBeforeMm) : 0;
-        const after = block.depth <= 2 ? typography.heading.majorAfterMm : typography.heading.minorAfterMm;
+        const before = y > contentTopMm + 1 ? (headingDepth <= 2 ? typography.heading.majorBeforeMm : typography.heading.minorBeforeMm) : 0;
+        const after = headingDepth <= 2 ? typography.heading.majorAfterMm : typography.heading.minorAfterMm;
         if (y + before + headingHeight + after + minFollowMm > bottomLimit && pageHasBodyContent) {
           startNewPage(currentPageOrientation);
         }
 
         if (y > contentTopMm + 1) {
-          y += block.depth <= 2 ? typography.heading.majorBeforeMm : typography.heading.minorBeforeMm;
+          y += headingDepth <= 2 ? typography.heading.majorBeforeMm : typography.heading.minorBeforeMm;
         }
 
-        if (isTopLevel && (block.depth === 2 || block.depth === 3)) {
-          const major=explicitChapter.test(cleanHeading.trim());
-          const backMatter=/^(?:penutup|kesimpulan|daftar pustaka|referensi|bibliografi|lampiran|appendix|conclusion|references)(?:\s*[:.]|$)/i.test(cleanHeading.trim());
-          if(major) insideExplicitChapter=true;
-          const tocDepth=explicitChapterMode?(major||backMatter?2:insideExplicitChapter?3:block.depth):block.depth;
+        if (isTopLevel && (headingDepth === 2 || headingDepth === 3)) {
           recordedToc.push({
             text: cleanHeading,
-            depth: tocDepth,
+            depth: headingDepth,
             pageNumber: pdf.getCurrentPageInfo().pageNumber,
           });
         }
 
-        const headingColor = block.depth === 3 || (premium && block.depth === 2) ? COLORS.accent : COLORS.ink;
+        const headingColor = headingDepth === 3 || (premium && headingDepth === 2) ? COLORS.accent : COLORS.ink;
         y = drawWrappedLines(pdf, fontsReady, lines, margin, y, fontSizePt, headingColor);
 
-        if (block.depth <= 2) {
-          setDrawColor(pdf, block.depth === 1 ? COLORS.accent : COLORS.border);
-          pdf.setLineWidth(block.depth === 1 ? 0.5 : 0.25);
+        if (headingDepth <= 2) {
+          setDrawColor(pdf, headingDepth === 1 ? COLORS.accent : COLORS.border);
+          pdf.setLineWidth(headingDepth === 1 ? 0.5 : 0.25);
           pdf.line(margin, y - 1.5, margin + usableWidth, y - 1.5);
           y += typography.heading.majorAfterMm;
         } else {
@@ -1470,15 +1500,26 @@ export async function generateProductPdf({
           {},
           justifyBody
         );
-        for (const line of lines) {
+        for (let index=0;index<lines.length;) {
           const { bottomLimit: currBottom } = getPageMetrics();
-          if (y + line.height > currBottom && pageHasBodyContent) {
-            startNewPage(currentPageOrientation);
+          const remaining=lines.length-index;
+          const lineHeight=lines[index].height;
+          let fit=Math.max(0,Math.floor((currBottom-y+0.001)/lineHeight));
+          if (premium && isTopLevel && remaining>1 && fit<remaining) {
+            // A single opening/closing line should not be stranded on a page.
+            // Move a short paragraph together, or reserve two lines for the next page.
+            if (pageHasBodyContent && (fit<2 || (fit===2 && remaining===3))) {
+              startNewPage(currentPageOrientation);
+              continue;
+            }
+            if (remaining-fit===1 && fit>=3) fit--;
           }
+          if(fit<1 && pageHasBodyContent){startNewPage(currentPageOrientation);continue;}
+          const chunk=lines.slice(index,index+Math.max(1,Math.min(fit,remaining)));
           y = drawWrappedLines(
             pdf,
             fontsReady,
-            [line],
+            chunk,
             margin,
             y,
             profile.bodyFontSizePt,
@@ -1486,6 +1527,8 @@ export async function generateProductPdf({
             justifyBody ? { ...typography.paragraph, width: usableWidth } : undefined
           );
           pageHasBodyContent = true;
+          index+=chunk.length;
+          if(index<lines.length) startNewPage(currentPageOrientation);
         }
         y += typography.paragraph.afterMm;
         break;
@@ -1692,13 +1735,17 @@ export async function generateProductPdf({
         };
         if (!decoded) { imageFallbacks++; drawCaption('[Ilustrasi: ' + (caption || 'Gambar') + ']', false); break; }
         const aspect = decoded.width / decoded.height;
-        const maxW = Math.min(usableWidth, 145);
-        const drawW = Math.min(maxW, 95 * aspect);
-        const drawH = drawW / aspect;
+        const maxW = Math.min(usableWidth, premium ? usableWidth : 145);
         applyPdfFontStyle(pdf, fontsReady, { italic: true });
         pdf.setFontSize(typography.supporting.captionPt);
         const captionLines = caption ? pdf.splitTextToSize(caption, usableWidth).length : 0;
-        ensureSpace(drawH + typography.supporting.imageAfterMm + Math.min(captionLines, 2) * ptToMm(typography.supporting.captionPt) * 1.45 + 3);
+        const captionHeight = captionLines * ptToMm(typography.supporting.captionPt) * 1.45;
+        const maxImageHeight = premium
+          ? Math.max(18, Math.min(mobile ? 90 : 115, getPageMetrics().bottomLimit - contentTopMm - captionHeight - typography.supporting.imageAfterMm - 5))
+          : 95;
+        const drawW = Math.min(maxW, maxImageHeight * aspect);
+        const drawH = drawW / aspect;
+        ensureSpace(drawH + typography.supporting.imageAfterMm + (premium ? captionHeight : Math.min(captionLines, 2) * ptToMm(typography.supporting.captionPt) * 1.45) + 3);
         const imgX = margin + (usableWidth - drawW) / 2;
         try {
           pdf.addImage(decoded.dataUrl, decoded.format, imgX, y, drawW, drawH, undefined, 'FAST');

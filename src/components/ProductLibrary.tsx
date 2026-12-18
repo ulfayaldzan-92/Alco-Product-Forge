@@ -418,9 +418,9 @@ export const ProductLibrary: React.FC<ProductLibraryProps> = ({
                   <div className="space-y-6">
                     {selectedProduct.type === 'ebook' && onSaveEditorialIllustrations && <EditorialIllustrationPanel key={selectedProduct.id} product={selectedProduct} brand={activeProject.brandIntelligence} disabled={exportingLibrary} onSave={onSaveEditorialIllustrations} onSaved={product => setSelectedProduct(current => current?.id === product.id ? product : current)} notify={showNotification}/>}
                     {/* Cover Frame representation in library if available */}
-                    {selectedProduct.coverImage && (
+                    {selectedProduct.coverImage && (selectedProduct.type !== 'ebook' || !onSaveEditorialIllustrations) && (
                       <div className="flex gap-4 items-center p-4 bg-[var(--surface2)] rounded-xl border border-[var(--border)]">
-                        <img src={selectedProduct.coverImage} className="w-16 h-22 object-cover rounded-lg border border-[var(--border)] relative" />
+                        <img src={selectedProduct.coverImage} className="w-16 h-22 object-contain rounded-lg border border-[var(--border)] relative" />
                         <div className="space-y-1">
                           <span className="text-[9px] bg-[var(--gold)] text-black font-bold uppercase py-0.5 px-1.5 rounded">FRONT COVER GRAPHIC</span>
                           <h5 className="text-xs font-bold text-[var(--text)] mt-1">{selectedProduct.title}</h5>

@@ -1670,8 +1670,8 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                     {generatedProduct.type === 'ebook' && onSaveEditorialIllustrations && <EditorialIllustrationPanel key={generatedProduct.id} product={generatedProduct} brand={activeProject.brandIntelligence} disabled={isGeneratingAny} onSave={onSaveEditorialIllustrations} onSaved={setGeneratedProduct} notify={showNotification}/>}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       
-                      {/* Graphics Assets */}
-                      <div className="border border-[var(--border)] rounded-xl p-4 bg-[var(--surface2)] flex flex-col justify-between">
+                      {/* Graphics Assets: ebook artwork is reviewed in the shared editorial panel. */}
+                      {(generatedProduct.type !== 'ebook' || !onSaveEditorialIllustrations) && <div className="border border-[var(--border)] rounded-xl p-4 bg-[var(--surface2)] flex flex-col justify-between">
                         <div className="space-y-1">
                           <div className="flex items-center gap-2">
                             <ImageIcon className="w-4 h-4 text-[var(--accent)]" />
@@ -1702,7 +1702,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                             </button>
                           )}
                         </div>
-                      </div>
+                      </div>}
 
                       {/* Audio Synthesizer */}
                       <div className="border border-[var(--border)] rounded-xl p-4 bg-[var(--surface2)] flex flex-col justify-between">

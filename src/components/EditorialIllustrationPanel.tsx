@@ -3,7 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Image as ImageIcon, Sparkles, Trash2 } from 'lucide-react';
 import type { BrandIntelligence, EditorialIllustration, Product } from '../types';
 import { generateImage } from '../lib/gemini';
-import { buildIllustrationPrompt, getIllustrationTargets, matchingIllustration, prepareEditorialImage, withEditorialIllustration } from '../lib/editorialIllustration';
+import { buildCoverArtPrompt, buildIllustrationPrompt, getIllustrationTargets, matchingIllustration, prepareEditorialImage, withEditorialIllustration } from '../lib/editorialIllustration';
 
 export type SaveEditorialIllustrations = (before: Product, next: Product) => Promise<Product>;
 interface Props {
@@ -14,7 +14,53 @@ interface Props {
   onSaved: (product: Product) => void;
   notify: (message: string, type: 'success'|'error'|'info') => void;
 }
-export function EditorialIllustrationPanel({product, brand, disabled, onSave, onSaved, notify}: Props) {
+// Both Generator and Library use the same reviewed, persisted artwork.
+function EditorialCoverPanel({product,brand,disabled,onSave,onSaved,notify}:Props) {
+  const [busy,setBusy]=useState(false);
+  const [draft,setDraft]=useState<{url:string; context:string}|null>(null);
+  const alive=useRef(true);
+  useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
+  const context=JSON.stringify([product.title,product.content,product.coverImage,editorialKitKey(brand.brand_name,brand.editorialKit),brand.niche,brand.target_audience,brand.tone_of_voice]);
+  const currentDraft=draft?.context===context?draft.url:null;
+  const unavailable=disabled||busy;
+  async function generate(){
+    if(unavailable)return;
+    setBusy(true);setDraft(null);
+    try {
+      const url=await generateImage(buildCoverArtPrompt(product,brand),'4:3');
+      if(!url)throw Error('Tidak ada artwork yang dihasilkan.');
+      const prepared=await prepareEditorialImage(url);
+      if(alive.current)setDraft({url:prepared,context});
+    }catch(error){if(alive.current)notify(error instanceof Error?error.message:'Gagal membuat cover.','error');}
+    finally{if(alive.current)setBusy(false);}
+  }
+  async function save(url:string|null){
+    if(unavailable)return;
+    setBusy(true);
+    try{
+      const persisted=await onSave(product,{...product,coverImage:url});
+      if(alive.current){onSaved(persisted);setDraft(null);notify('Artwork cover berhasil disimpan.','success');}
+    }catch(error){if(alive.current)notify(error instanceof Error?error.message:'Gagal menyimpan cover.','error');}
+    finally{if(alive.current)setBusy(false);}
+  }
+  const button='px-3 py-2 rounded-lg text-xs font-semibold border border-[var(--border)] disabled:opacity-50 cursor-pointer';
+  return <section className="border border-[var(--border)] rounded-xl p-4 bg-[var(--surface2)] space-y-3">
+    <h4 className="text-sm font-bold text-[var(--text)] flex items-center gap-2"><ImageIcon className="w-4 h-4 text-[var(--accent)]"/>Artwork Cover Ebook</h4>
+    <p className="text-xs text-[var(--text3)]">Satu artwork untuk cover A4 dan HP. Judul dan brand disusun otomatis oleh PDF.</p>
+    {(currentDraft||product.coverImage)&&<img src={(currentDraft||product.coverImage)!} alt="Artwork cover ebook" className="w-full max-w-sm rounded-lg border border-[var(--border)] object-contain"/>}
+    {currentDraft&&<p className="text-xs text-[var(--text3)]">Pratinjau artwork — periksa sebelum menyimpan.</p>}
+    <div className="flex flex-wrap gap-2">
+      <button disabled={unavailable} onClick={()=>void generate()} className={button+' bg-[var(--accent)] text-white'}>{busy?'Memproses…':product.coverImage||currentDraft?'Buat ulang artwork':'Buat artwork'}</button>
+      {currentDraft&&<button disabled={unavailable} onClick={()=>void save(currentDraft)} className={button+' text-[var(--text)]'}>Simpan artwork</button>}
+      {product.coverImage&&<button disabled={unavailable} onClick={()=>void save(null)} className={button+' text-[var(--text)]'}>Hapus artwork</button>}
+    </div>
+  </section>;
+}
+
+export function EditorialIllustrationPanel(props:Props) {
+  return <div className="space-y-4"><EditorialCoverPanel {...props}/><ChapterIllustrationPanel {...props}/></div>;
+}
+function ChapterIllustrationPanel({product, brand, disabled, onSave, onSaved, notify}: Props) {
   const targets = useMemo(() => getIllustrationTargets(product), [product.content, product.title, product.type]);
   const [anchor, setAnchor] = useState('');
   const target = targets.find(item => item.anchorId === anchor) ?? targets[0];

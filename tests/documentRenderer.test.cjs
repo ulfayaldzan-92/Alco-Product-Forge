@@ -1205,3 +1205,97 @@ test('center-connected two-column flow and horizontal three-column flow render w
   if(process.env.APF_EDITORIAL_FIXTURE_DIR)require('node:fs').writeFileSync(require('node:path').join(process.env.APF_EDITORIAL_FIXTURE_DIR,'hardening-'+format+'.pdf'),result.bytes);
  }
 });
+
+test('premium microtracking stays bounded, preserves justify and never changes final or sparse lines',async()=>{
+ const paragraph='Suasana pusat perbelanjaan sedang ramai pada Sabtu sore. Anda berjalan melewati lorong supermarket membawa troli yang terisi separuh, sementara anak Anda yang berusia tiga tahun berjalan di samping Anda. Tiba-tiba, ia menunjuk sebuah mainan atau camilan berwarna mencolok di rak. Anda merespon dengan lembut, "Tidak untuk hari ini ya, Sayang."';
+ const content=paragraph+'\n\nHARDLEFT HARDRIGHT  \n'+paragraph+'\n\nAkhir paragraf pendek.';
+ for(const format of ['a4','mobile']){
+  const result=await generateProductPdf({product:makeProduct({type:'ebook',title:'Fixture Tipografi',content}),brandName:'bundapintar.id',format});
+  const raw=result.pdf.internal.pages.flat().join('\n');
+  const tracking=[...raw.matchAll(/([\d.]+) Tc/g)].map(m=>Number(m[1])).filter(x=>x>0);
+  assert.ok(tracking.length>0,format+' needs nonzero microtracking');
+  assert.ok(tracking.every(x=>x<=(format==='a4'?10.5:12)*.015+.001),'tracking exceeds 1.5% of em');
+  assert.match(extractFixturePdfPages(result.bytes).join(' '),/Akhir paragraf pendek\./);
+  if(process.env.APF_EDITORIAL_FIXTURE_DIR)require('node:fs').writeFileSync(require('node:path').join(process.env.APF_EDITORIAL_FIXTURE_DIR,'typography-v3-'+format+'.pdf'),result.bytes);
+ }
+});
+test('explicit chapter headings keep subsection on same A4 page; long paragraphs avoid isolated continuation lines',async()=>{
+ for(const format of ['a4','mobile']){
+   const words=Array(489).fill('ParagrafSentinel').join(' ');
+   const content=['# Buku','## Bab 1: Awal','## SubbagianUnik','Materi pembuka yang cukup.','## PembahasanUnik',words,'## Bab 2: Akhir','Materi penutup.'].join('\n\n');
+   const product=makeProduct({type:'ebook',title:'Buku',content});
+   const result=await generateProductPdf({product,brandName:'bundapintar.id',format});
+   const runs=[];extractFixturePdfPages(result.bytes,r=>runs.push(r));
+   const chapter=runs.filter(r=>r.text==='Bab 1: Awal'||r.text==='Bab').at(-1);
+   const subsection=runs.filter(r=>r.text==='SubbagianUnik').at(-1);
+   const pembahasan=runs.filter(r=>r.text==='PembahasanUnik').at(-1);
+   assert.ok(subsection&&pembahasan);
+   assert.equal(subsection.pageIndex,pembahasan.pageIndex,format+' subsection forced to new page');
+   const sentinel=runs.filter(r=>r.text==='ParagrafSentinel');
+   assert.equal(sentinel.length,489);
+   const groups=Map.groupBy(sentinel,r=>r.pageIndex);
+   assert.ok(groups.size>1);
+   for(const g of groups.values())assert.ok(new Set(g.map(r=>r.y)).size>=2,format+' isolated continuation line');
+   assert.equal(product.content,content);
+ }
+});
+
+test('premium cover art is below complete typeset title, proportional, and reusable in A4 and HP',async()=>{
+  const {encode}=require('fast-png');
+  const {buildCoverArtPrompt,applyEditorialIllustrationUpdate}=require('../src/lib/editorialIllustration.ts');
+  const pixels=new Uint8Array(120*90*3);
+  for(let y=0;y<90;y++)for(let x=0;x<120;x++){
+    const i=(y*120+x)*3; pixels[i]=x<60?114:220;pixels[i+1]=y<45?154:202;pixels[i+2]=132;
+  }
+  const art='data:image/png;base64,'+Buffer.from(encode({width:120,height:90,channels:3,depth:8,data:pixels})).toString('base64');
+  const title='Panduan Tenang Menghadapi Tantrum: 7 Teknik Komunikasi untuk Anak yang Sering Membangkang';
+  const content='## Bab 1\n\nMateri asli tetap lengkap. '.repeat(12);
+  const before=makeProduct({type:'ebook',title,content,coverImage:null});
+  const brand={brand_name:'bundapintar.id',niche:'Manajemen Perilaku Anak',target_audience:'Orang tua'};
+  const prompt=buildCoverArtPrompt(before,brand);
+  assert.match(prompt,/4:3 landscape/);assert.match(prompt,/artwork|Artwork/);assert.match(prompt,/no printed text/);assert.match(prompt,/Orang tua/);assert.match(prompt,/#315b4b/);
+  const updated=applyEditorialIllustrationUpdate({...before,marketingKit:'unchanged'},before,{...before,coverImage:art});
+  assert.equal(updated.content,content);assert.equal(updated.marketingKit,'unchanged');
+  assert.throws(()=>applyEditorialIllustrationUpdate({...before,coverImage:art},before,{...before,coverImage:null}),/berubah/);
+  assert.throws(()=>applyEditorialIllustrationUpdate(before,before,{...before,coverImage:'https://example.com/image.png'}),/Cover tidak valid/);
+  assert.equal(applyEditorialIllustrationUpdate(updated,updated,{...updated,coverImage:null}).coverImage,null);
+  for(const format of ['a4','mobile']){
+    for(const product of [before,updated]){
+      const result=await generateProductPdf({product,brandName:brand.brand_name,niche:brand.niche,format});
+      const runs=[];const [cover]=extractFixturePdfPages(result.bytes,r=>runs.push(r));
+      assert.ok(cover.includes(title),format+' title not preserved: '+cover);
+      assert.ok(cover.includes(brand.niche));
+      assert.equal(product.content,content);
+      const coverRaw=result.pdf.internal.pages[1].join('\n');
+      const matrix=coverRaw.match(/([\d.]+) 0 0 ([\d.]+) ([\d.]+) ([\d.]+) cm\s+\/I\d+ Do/);
+      if(product.coverImage){
+        assert.ok(matrix,format+' no cover artwork');
+        const [,w,h,x,y]=matrix.map(Number);
+        const pw=(format==='a4'?210:108)*72/25.4,ph=(format==='a4'?297:192)*72/25.4;
+        assert.ok(Math.abs(w/h-4/3)<.01,'art stretched');
+        assert.ok(x>=0&&x+w<=pw+.01&&y>=0&&y+h<=ph+.01,'art outside page');
+        const niche=runs.filter(r=>r.pageIndex===0&&r.text.includes('Manajemen')).at(-1);
+        assert.ok(niche&&niche.y>y+h,'art overlaps text');
+      }else assert.ok(!matrix,'no artwork must remain intentional text-only cover');
+      assert.equal(result.editorialDiagnostics.imageFallbacks,0);
+      if(process.env.APF_EDITORIAL_FIXTURE_DIR)require('node:fs').writeFileSync(require('node:path').join(process.env.APF_EDITORIAL_FIXTURE_DIR,'cover-'+format+(product.coverImage?'-art':'-text')+'.pdf'),result.bytes);
+    }
+  }
+});
+test('premium illustration and multi-line caption stay on the same page',async()=>{
+  const {encode}=require('fast-png');
+  const {getIllustrationTargets,withEditorialIllustration}=require('../src/lib/editorialIllustration.ts');
+  const art='data:image/png;base64,'+Buffer.from(encode({width:80,height:100,channels:3,depth:8,data:new Uint8Array(80*100*3).fill(170)})).toString('base64');
+  const product=makeProduct({type:'ebook',title:'Gambar',content:'## Bab 1\n\n'+('Paragraf pendahuluan yang cukup panjang untuk pengujian. '.repeat(19))+'\n\n## Bab 2\n\nMateri penutup.'});
+  const [target]=getIllustrationTargets(product);
+  const caption='KeteranganAwal '+('Keterangan gambar yang perlu dibaca secara utuh. '.repeat(8))+'KeteranganAkhir';
+  const updated=withEditorialIllustration(product,{anchorId:target.anchorId,contextKey:target.contextKey,caption,dataUrl:art});
+  for(const format of ['a4','mobile']){
+    const result=await generateProductPdf({product:updated,brandName:'Bunda Pintar',format});
+    const pages=extractFixturePdfPages(result.bytes);
+    const imageIndex=result.pdf.internal.pages.findIndex((page,i)=>i>1&&page.join('\n').match(/\/I\d+ Do/));
+    assert.ok(imageIndex>1);
+    assert.ok(pages[imageIndex-1].includes('KeteranganAwal')&&pages[imageIndex-1].includes('KeteranganAkhir'),format+' caption detached from art');
+    assert.equal(updated.content,product.content);
+  }
+});
