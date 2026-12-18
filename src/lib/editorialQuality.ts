@@ -4,7 +4,7 @@ import { MOBILE_PAGE_MM, type PdfEditorialFormat } from './documentLayout';
 import { editorialKitKey } from './editorialBrandKit';
 import { fingerprint } from './productionWire';
 
-export const EDITORIAL_QC_VERSION = 4;
+export const EDITORIAL_QC_VERSION = 5;
 export type EditorialFinding = { severity: 'FAIL'|'REVIEW'; code:string; detail:string; page?:number };
 export interface EditorialFormatReport { format: PdfEditorialFormat; status:'PASS'|'REVIEW'|'FAIL'; pages:number; bytes:number; findings:EditorialFinding[] }
 export interface EditorialQCReport { version:number; key:string; productId:string; checkedAt:number; formats:EditorialFormatReport[]; status:'FAIL'|'REVIEW'|'PASS'; visualReviewed:boolean }
@@ -32,6 +32,8 @@ export function inspectPdfResult(format:PdfEditorialFormat,result:PdfBuildResult
       if (!page.hasBody) fail('EMPTY_PAGE','Halaman tidak memiliki materi selain running header/footer.',page.page);
     }
     if (!telemetry.bodyFontReady || !telemetry.headingFontReady) findings.push({severity:'REVIEW',code:'FONT_FALLBACK',detail:'Font editorial tidak lengkap; periksa hasil fallback.'});
+    if (telemetry.brokenDiagramFallbacks) fail('DIAGRAM_REFLOW',telemetry.brokenDiagramFallbacks+' diagram tidak dapat dipertahankan dalam satu layout yang utuh.');
+    if ((telemetry.diagramFallbacks??0)>(telemetry.brokenDiagramFallbacks??0)) findings.push({severity:'REVIEW',code:'DIAGRAM_FALLBACK',detail:'Diagram asli belum dikenali; periksa hubungan visual sebelum menyetujui.'});
     if (telemetry.imageFallbacks) findings.push({severity:'REVIEW',code:'IMAGE_FALLBACK',detail:telemetry.imageFallbacks+' gambar tidak dapat dirender dan memakai fallback.'});
   }
   return {format,status:findings.some(f=>f.severity==='FAIL')?'FAIL':findings.length?'REVIEW':'PASS',pages:result.pageCount,bytes:bytes.length,findings};

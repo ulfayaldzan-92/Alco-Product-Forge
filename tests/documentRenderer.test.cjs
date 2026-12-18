@@ -1299,3 +1299,57 @@ test('premium illustration and multi-line caption stay on the same page',async()
     assert.equal(updated.content,product.content);
   }
 });
+
+test('structured visual parses production sparse horizontal and framed flows without losing labels',async()=>{
+ const {parseStructuredVisual}=require('../src/lib/documentPdf.ts');
+ const sparse=['[ STIMULUS ]              [ EKSALASI NEUROLOGIS ]            [ MANIFESTASI ]','Lampu Terang                                                ','Suara Bising        ===>  Amigdala Penuh (Overload)   ===>  Emotional Meltdown','Kelelahan & Lapar         Korteks Prefrontal OFF            (Bukan Manipulasi)'].join('\n');
+ const framed=['+-----------------------------------------------------------------------+','|                         SISTEM NEURON CERMIN                          |','|                                                                       |','|  [ Otak Orang Tua ]  ======( Sinyal Emosi )======>  [ Otak Anak ]      |','|  - Panik / Marah                                   - Semakin Tantrum  |','|  - Tenang / Stabil                                 - Mulai Mereda     |','+-----------------------------------------------------------------------+'].join('\n');
+ const four=['+-----------------------------------------------------------------------+',"|                   THE PARENT'S PAUSE PROTOCOL                         |",'|                                                                       |','|  [Langkah 1]  ===>  [Langkah 2]  ===>  [Langkah 3]  ===>  [Langkah 4] |','|  STOP & FISIK       NAPAS DEEP        RE-FRAMING          TOLAK       |','|  (Grounding)        (Sistem Saraf)    (Otak Logis)        NARASI LINGK.|','+-----------------------------------------------------------------------+'].join('\n');
+ const a=parseStructuredVisual(sparse), b=parseStructuredVisual(framed), c=parseStructuredVisual(four);
+ assert.deepEqual(a?.nodes.map(n=>n.details),[['Lampu Terang','Suara Bising','Kelelahan & Lapar'],['Amigdala Penuh (Overload)','Korteks Prefrontal OFF'],['Emotional Meltdown','(Bukan Manipulasi)']]);
+ assert.equal(b?.title,'SISTEM NEURON CERMIN');assert.equal(b?.nodes[1].connectorLabel,'Sinyal Emosi');
+ assert.deepEqual(c?.nodes.map(n=>n.details),[['STOP & FISIK','(Grounding)'],['NAPAS DEEP','(Sistem Saraf)'],['RE-FRAMING','(Otak Logis)'],['TOLAK','NARASI LINGK.']]);
+ const fence=String.fromCharCode(96).repeat(3);
+ const content=[sparse,framed,four].map(d=>fence+'text\n'+d+'\n'+fence).join('\n\n');
+ const product=makeProduct({type:'ebook',title:'Diagram Produksi',content});
+ for(const format of ['a4','mobile']){
+  const result=await generateProductPdf({product,brandName:'bundapintar.id',format});
+  const pages=extractFixturePdfPages(result.bytes);const all=pages.join(' ');
+  for(const text of ['Lampu Terang','Suara Bising','Amigdala Penuh (Overload)','Emotional Meltdown','Sinyal Emosi','Semakin Tantrum','Mulai Mereda','NARASI LINGK.'])assert.ok(all.includes(text),format+' missing '+text);
+  assert.equal(result.editorialDiagnostics.diagramFallbacks,0);
+  assert.ok(!all.includes('===>'));assert.equal(product.content,content);
+  if(process.env.APF_EDITORIAL_FIXTURE_DIR)require('node:fs').writeFileSync(require('node:path').join(process.env.APF_EDITORIAL_FIXTURE_DIR,'structured-v2-'+format+'.pdf'),result.bytes);
+ }
+});
+test('structured visual preserves vertical connector labels, comparison and explicit fork topology',async()=>{
+ const {parseStructuredVisual}=require('../src/lib/documentPdf.ts');
+ const vertical=['[ A ] DetailAlpha','  \u2502 (HubunganUnik)','[ B ] DetailBeta','  \u2502','  \u25bc','[ C ] DetailGamma'].join('\n');
+ const boxed=['[ Fase ]','\u250c\u2500\u2500\u2500\u2510','\u2502 AlphaUnik \u2502','\u2502 DetailAlpha \u2502','\u2514\u2500\u2500\u2500\u2518','  \u2502','  \u25bc (JedaUnik)','\u250c\u2500\u2500\u2500\u2510','\u2502 BetaUnik \u2502','\u2514\u2500\u2500\u2500\u2518'].join('\n');
+ const fork=['[ AwalUnik ]','       \u2502','\u250c\u2500\u2500\u2534\u2500\u2500\u2510','\u25bc                 \u25bc','[ CabangKiri ]    [ CabangKanan ]','KiriDetail        KananDetail','\u2502                 \u2502','\u2514\u2500\u2500\u252c\u2500\u2500\u2518','       \u25bc','[ AkhirUnik ]'].join('\n');
+ const comparison=['[ Lama ]           [ Baru ]','LamaDetail         BaruDetail','LamaKedua          BaruKedua'].join('\n');
+ const a=parseStructuredVisual(vertical),b=parseStructuredVisual(boxed),c=parseStructuredVisual(fork),d=parseStructuredVisual(comparison);
+ assert.equal(a?.nodes[1].edgeBefore,'line');assert.equal(a?.nodes[1].connectorLabel,'HubunganUnik');
+ assert.equal(a?.nodes[2].edgeBefore,'arrow');assert.equal(b?.nodes[1].connectorLabel,'JedaUnik');
+ assert.equal(c?.nodes[1].parallel,true);assert.equal(c?.nodes[1].grouped.length,2);assert.equal(c?.nodes[2].title,'AkhirUnik');
+ assert.equal(d?.nodes[0].parallel,true);
+ const ambiguous='[ A ]     [ B ]\n   Salah    Bukan ?\nA  ==> B [C]';
+ assert.equal(parseStructuredVisual(ambiguous),undefined);
+ const fence=String.fromCharCode(96).repeat(3);
+ const content=[vertical,boxed,fork,comparison].map(x=>fence+'text\n'+x+'\n'+fence).join('\n\n');
+ for(const format of ['a4','mobile']){
+  const result=await generateProductPdf({product:makeProduct({type:'ebook',title:'Alur',content}),brandName:'bundapintar.id',format});
+  const all=extractFixturePdfPages(result.bytes).join(' ');
+  for(const word of ['HubunganUnik','JedaUnik','CabangKiri','CabangKanan','KiriDetail','KananDetail','AkhirUnik','LamaDetail','BaruDetail'])assert.ok(all.includes(word),format+' '+word);
+  assert.equal(result.editorialDiagnostics.diagramFallbacks,0);
+ }
+});
+test('unknown diagram is preserved and broken mobile geometry fails editorial QC',async()=>{
+ const {inspectPdfResult}=require('../src/lib/editorialQuality.ts');
+ const fence=String.fromCharCode(96).repeat(3);
+ const unknown='[ Start ] '+('='.repeat(95))+'(Unparsed Connector)====> [ End ]\nUnparsed content with [additional] [ambiguous] columns.';
+ const content=fence+'text\n'+unknown+'\n'+fence;
+ const result=await generateProductPdf({product:makeProduct({type:'ebook',title:'Fallback',content}),brandName:'Demo',format:'mobile'});
+ assert.equal(result.editorialDiagnostics.brokenDiagramFallbacks,1);
+ assert.ok(inspectPdfResult('mobile',result).findings.some(f=>f.code==='DIAGRAM_REFLOW'&&f.severity==='FAIL'));
+ assert.ok(extractFixturePdfPages(result.bytes).join(' ').includes('Unparsed Connector'));
+});

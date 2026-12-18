@@ -41,7 +41,7 @@ export interface PdfBuildResult {
   filename: string;
   pageCount: number;
   tocEntriesCount: number;
-  editorialDiagnostics?: { pages: {page:number;width:number;height:number;hasBody:boolean}[]; bodyFontReady:boolean; headingFontReady:boolean; imageFallbacks:number };
+  editorialDiagnostics?: { pages: {page:number;width:number;height:number;hasBody:boolean}[]; bodyFontReady:boolean; headingFontReady:boolean; imageFallbacks:number; diagramFallbacks?:number; brokenDiagramFallbacks?:number };
 }
 
 interface InlineRunToken {
@@ -466,7 +466,7 @@ function parseSectionDiagram(value: string): SectionDiagram | undefined {
   return { title, parts };
 }
 
-type FlowNode = { title: string; details: string[]; grouped?: FlowNode[] };
+type FlowNode = { title: string; details: string[]; grouped?: FlowNode[]; parallel?: boolean; edgeBefore?: 'arrow'|'line'|'none'; connectorLabel?: string };
 
 // Only explicit right/down-directed sequences are eligible. All words stay in
 // their original order; indentation changes presentation, never relationships.
@@ -519,6 +519,172 @@ function parseLegacyFlow(value: string): FlowNode[] | undefined {
   }
   if(!continuation.length)return;
   return arrowX>=lastX-3?[...nodes,...continuation]:[{title:nodes[0].title,details:[],grouped:nodes},...continuation];
+}
+
+
+type StructuredFlow = { title?: string; nodes: FlowNode[] };
+const rightEdge = /^(?:[=-]{2,}>|\u2192)$/;
+const labelledRightEdge = /^[=-]{2,}\(\s*([^()]+?)\s*\)[=-]{2,}>$/;
+const visualConnector = /^(?:\u2502|\u25bc|\u2193|\|\||\\\/)(?:\s*\(([^()]+)\))?$/;
+const simpleLabel = /^\[([^\]]+)\](?:\s+(.+))?$/;
+
+// Read only layout-defined cells. No invented data: ambiguous positions reject
+// the entire conversion. Leading whitespace is meaningful for sparse rows.
+function positionedCells(row:string, starts:number[]): {column:number;text:string}[] | undefined {
+  const result:{column:number;text:string}[]=[];
+  for (const part of row.matchAll(/\S(?:[^\r\n]*?\S)?(?=\s{2,}|\s*$)/g)) {
+    if(rightEdge.test(part[0])) continue;
+    const ranked=starts.map((start,column)=>({column,dist:Math.abs(start-part.index!)})).sort((a,b)=>a.dist-b.dist);
+    if(ranked[0].dist>7 || (ranked[1] && ranked[0].dist===ranked[1].dist) ||
+       (result.length && ranked[0].column<=result.at(-1)!.column) || /[\[\]|<>\u2500-\u257f]/.test(part[0])) return;
+    result.push({column:ranked[0].column,text:part[0]});
+  }
+  return result;
+}
+function parseHorizontalVisual(lines:string[], title?:string):StructuredFlow|undefined {
+  const header=lines[0]??'';
+  const heads=[...header.matchAll(/\[([^\]]+)\]/g)];
+  if(heads.length<2||heads.length>4||header.slice(0,heads[0].index).trim()||header.slice(heads.at(-1)!.index!+heads.at(-1)![0].length).trim())return;
+  const starts=heads.map(h=>h.index!);
+  const nodes:FlowNode[]=heads.map(h=>({title:h[1].trim(),details:[]}));
+  if(nodes.some(n=>!n.title))return;
+  const edges=new Set<number>();
+  for(let i=0;i<heads.length-1;i++){
+    const gap=header.slice(starts[i]+heads[i][0].length,starts[i+1]).trim();
+    if(!gap)continue;
+    const labelled=labelledRightEdge.exec(gap);
+    if(!rightEdge.test(gap)&&!labelled)return;
+    edges.add(i);
+    if(labelled)nodes[i+1].connectorLabel=labelled[1].trim();
+  }
+  for(const row of lines.slice(1)){
+    if(!row.trim())continue;
+    // Insert spacing around standalone explicit arrow tokens without moving
+    // the column coordinates: they are classified using their original indices.
+    const cells=positionedCells(row,starts);
+    if(!cells||!cells.length)return;
+    const arrows=[...row.matchAll(/(?:[=-]{2,}>|\u2192)/g)];
+    for(const arrow of arrows){
+      const left=cells.filter(c=>starts[c.column]<arrow.index!).at(-1);
+      const right=cells.find(c=>starts[c.column]>arrow.index!);
+      if(!left||!right||right.column!==left.column+1)return;
+      edges.add(left.column);
+    }
+    for(const cell of cells)nodes[cell.column].details.push(cell.text);
+  }
+  if(nodes.some(n=>!n.details.length))return;
+  if(edges.size===nodes.length-1)return {title,nodes};
+  // No arrows means an explicitly labelled comparison, not a directional flow.
+  if(!edges.size&&nodes.length===2)return {title,nodes:[{title:nodes[0].title,details:[],grouped:nodes,parallel:true}]};
+}
+function parseVerticalVisual(lines:string[]):StructuredFlow|undefined {
+  const nodes:FlowNode[]=[];
+  let current:FlowNode|undefined;
+  let pending: {directed:boolean;label?:string}|undefined;
+  for(const raw of lines){
+    const line=raw.trim();if(!line)continue;
+    const connector=visualConnector.exec(line);
+    if(connector){
+      if(!current)return;
+      const directed=/^(?:\u25bc|\u2193|\\\/)/.test(line);
+      if(!pending)pending={directed};
+      else pending.directed ||= directed;
+      if(connector[1]){if(pending.label)return;pending.label=connector[1];}
+      continue;
+    }
+    const heading=simpleLabel.exec(line);
+    if(heading&&(!current||pending)){
+      const next:FlowNode={title:heading[1].trim(),details:heading[2]?[heading[2]]:[]};
+      if(pending){next.edgeBefore=pending.directed?'arrow':'line';next.connectorLabel=pending.label;}
+      if(!next.title)return;
+      nodes.push(next);current=next;pending=undefined;
+    }else if(current&&!pending&&!/[\u2500-\u257f\u25b2\u25bc\u2190-\u2193]|[=-]{2,}>|\[.*\]/.test(line))current.details.push(line);
+    else return;
+  }
+  return !pending&&nodes.length>=2?{nodes}:undefined;
+}
+function parseBoxedVertical(lines:string[]):StructuredFlow|undefined {
+  const nodes:FlowNode[]=[];
+  let title:string|undefined, i=0;
+  if(simpleLabel.test(lines[0]?.trim()??'')&&/^\s*\u250c\u2500+\u2510\s*$/.test(lines[1]??'')){
+    title=simpleLabel.exec(lines[0].trim())![1];i=1;
+  }
+  let connector:{directed:boolean;label?:string}|undefined;
+  while(i<lines.length){
+    if(!/^\s*\u250c\u2500+\u2510\s*$/.test(lines[i++]))return;
+    const content:string[]=[];
+    while(i<lines.length&&!/^\s*\u2514\u2500+\u2518\s*$/.test(lines[i])){
+      const row=/^\s*\u2502(.*?)\u2502\s*$/.exec(lines[i++]);if(!row)return;
+      if(row[1].trim())content.push(row[1].trim());
+    }
+    if(i>=lines.length||!content.length)return;i++;
+    nodes.push({title:content[0],details:content.slice(1),edgeBefore:connector?(connector.directed?'arrow':'line'):undefined,connectorLabel:connector?.label});
+    connector=undefined;
+    while(i<lines.length){
+      const c=visualConnector.exec(lines[i].trim());if(!c)break;
+      const directed=/^(?:\u25bc|\u2193|\\\/)/.test(lines[i].trim());
+      if(!connector)connector={directed};else connector.directed ||= directed;
+      if(c[1]){if(connector.label)return;connector.label=c[1];}i++;
+    }
+    if(i<lines.length&&!connector)return;
+  }
+  return !connector&&nodes.length>=2?{title,nodes}:undefined;
+}
+
+function parseForkVisual(lines:string[]):StructuredFlow|undefined {
+  // One parent, two branches, optionally merged again. The branch topology
+  // must be explicitly drawn; never flatten a fork into a directed chain.
+  if(lines.length<5)return;
+  const label=simpleLabel.exec(lines[0].trim());
+  const parent:FlowNode={title:label?label[1].trim():lines[0].trim(),details:label?.[2]?[label[2]]:[]};
+  if(!parent.title||!/^\s*\u2502\s*$/.test(lines[1])||
+    !/^\s*\u250c\u2500+\u2534\u2500+\u2510\s*$/.test(lines[2])||
+    !/^\s*\u25bc\s{2,}\u25bc\s*$/.test(lines[3]))return;
+  const head=lines[4];
+  const parts=[...head.matchAll(/\S(?:[^\r\n]*?\S)?(?=\s{2,}|\s*$)/g)];
+  if(parts.length!==2)return;
+  const starts=parts.map(part=>part.index!);
+  const children:FlowNode[]=parts.map(part=>({title:part[0].replace(/^\[([^\]]+)\]$/,'$1').trim(),details:[]}));
+  if(children.some(c=>!c.title||/[\[\]|<>\u2500-\u257f]/.test(c.title)))return;
+  let i=5;
+  for(;i<lines.length;i++){
+    if(/^\s*\u2502\s{2,}\u2502\s*$/.test(lines[i])||/^\s*\u2514\u2500+\u252c\u2500+\u2518\s*$/.test(lines[i]))break;
+    const cells=positionedCells(lines[i],starts);
+    if(!cells||cells.length!==2)return;
+    for(const cell of cells)children[cell.column].details.push(cell.text);
+  }
+  const nodes:FlowNode[]=[parent,{title:children[0].title,details:[],grouped:children,parallel:true}];
+  if(i===lines.length)return{nodes};
+  if(/^\s*\u2502\s{2,}\u2502\s*$/.test(lines[i]))i++;
+  if(!/^\s*\u2514\u2500+\u252c\u2500+\u2518\s*$/.test(lines[i++]??'')||!/^\s*\u25bc\s*$/.test(lines[i++]??'')||i!==lines.length-1)return;
+  const final=simpleLabel.exec(lines[i].trim());
+  if(!final)return;
+  nodes.push({title:final[1].trim(),details:final[2]?[final[2]]:[]});
+  return{nodes};
+}
+
+// Narrow production patterns: framed horizontal sequences, sparse columns,
+// straight vertical sequences, and boxes. Existing parsers remain first choice.
+export function parseStructuredVisual(value:string):StructuredFlow|undefined {
+  let lines=value.trimEnd().split(/\r?\n/).filter(line=>line.trim());
+  if(lines.length>80)return;
+  let title:string|undefined;
+  const frame=/^\s*\+-{3,}\+\s*$/;
+  if(frame.test(lines[0]??'')&&frame.test(lines.at(-1)??'')){
+    const interior:string[]=[];
+    for(const line of lines.slice(1,-1)){
+      if(frame.test(line))continue;
+      const row=/^\s*\|(.*?)\|\s*$/.exec(line);if(!row)return;
+      if(row[1].trim())interior.push(row[1]);
+    }
+    lines=interior;
+    if(lines.length>1&&!lines[0].includes('[')&&lines[1].includes('[')){title=lines.shift()!.trim();}
+  }
+  return parseHorizontalVisual(lines,title) ?? (!title?parseVerticalVisual(lines)??parseBoxedVertical(lines)??parseForkVisual(lines):undefined);
+}
+function looksLikeVisualDiagram(value:string):boolean {
+  return /[\u250c\u2510\u2514\u2518\u2534\u252c\u251c\u2524\u25bc\u2193]/.test(value) ||
+    /(?:[=-]{2,}>|\u2192)/.test(value)&&(/\[[^\]]+\]/.test(value)||/^\s*\+-{3,}\+/m.test(value));
 }
 
 function drawWrappedLines(
@@ -767,6 +933,7 @@ export async function generateProductPdf({
   const pageStreams = (pdf.internal as unknown as {pages:string[][]}).pages;
   const headerEnds = new WeakMap<string[],number>();
   let imageFallbacks = product.coverImage && !decodedCover ? 1 : 0;
+  let diagramFallbacks=0, brokenDiagramFallbacks=0;
   const drawRunningHeader = () => {
     const { pageWidth } = getPageMetrics();
     applyPdfFontStyle(pdf, fontsReady, {});
@@ -1246,7 +1413,8 @@ export async function generateProductPdf({
     return true;
   };
 
-  const renderFlowNodes = (nodes: FlowNode[]): boolean => {
+  const renderFlowNodes = (nodes: FlowNode[], title?: string): boolean => {
+    if(title)nodes=[{title,details:[]},...nodes.map((node,index)=>index?node:{...node,edgeBefore:'none' as const})];
     const { usableWidth, bottomLimit } = getPageMetrics();
     const fontPt = mobile ? 11 : 10.5;
     const lineMm = ptToMm(fontPt) * 1.35;
@@ -1260,24 +1428,33 @@ export async function generateProductPdf({
     };
     if (nodes.some(node => !node.title.trim())) return false;
     const panels = nodes.map(node => {
-      const lines = node.grouped ? node.grouped.flatMap((child,index)=>[...(index?wrap("↓",true):[]),...wrap(child.title,true),...child.details.flatMap(detail=>wrap(detail,false))]) : [...wrap(node.title, true), ...node.details.flatMap(detail => wrap(detail, false))];
-      return { lines, height: lines.length * lineMm + 6 };
+      const lines = node.grouped ? node.grouped.flatMap((child,index)=>[...(index?(node.parallel?[{text:'',bold:false}]:wrap("↓",true)):[]),...wrap(child.title,true),...child.details.flatMap(detail=>wrap(detail,false))]) : [...wrap(node.title, true), ...node.details.flatMap(detail => wrap(detail, false))];
+      const edgeLines=node.connectorLabel?wrap(node.connectorLabel,false):[];
+      return { lines, height: lines.length * lineMm + 6, edgeLines, edgeHeight:edgeLines.length*lineMm };
     });
     const fullHeight = bottomLimit - contentTopMm;
-    if (panels.some(panel => panel.height + 10 > fullHeight)) return false;
-    const total = panels.reduce((sum, panel) => sum + panel.height, 0) + (panels.length - 1) * 6 + 5;
+    if (panels.some(panel => panel.height + panel.edgeHeight + 10 > fullHeight)) return false;
+    const total = panels.reduce((sum, panel) => sum + panel.height + panel.edgeHeight, 0) + (panels.length - 1) * 6 + 5;
     if (total <= fullHeight) ensureSpace(total);
     for (let index = 0; index < panels.length; index++) {
       const panel = panels[index];
-      ensureSpace(panel.height + (index > 0 ? 6 : 0) + 3);
+      ensureSpace(panel.height + panel.edgeHeight + (index > 0 ? 6 : 0) + 3);
       if (index > 0) {
         const center = margin + usableWidth / 2;
+        if(nodes[index].edgeBefore!=='none'){
         setDrawColor(pdf, COLORS.accent);
         pdf.setLineWidth(0.45);
         pdf.line(center, y - 3, center, y + 1);
-        pdf.line(center - 1.5, y - 0.5, center, y + 1);
-        pdf.line(center + 1.5, y - 0.5, center, y + 1);
+        if(nodes[index].edgeBefore!=='line'){
+          pdf.line(center - 1.5, y - 0.5, center, y + 1);
+          pdf.line(center + 1.5, y - 0.5, center, y + 1);
+        }
+        }
         y += 6;
+        for(const line of panel.edgeLines){
+          applyPdfFontStyle(pdf,fontsReady,{});pdf.setFontSize(fontPt);setTextColor(pdf,COLORS.muted);
+          pdf.text(line.text,center,y,{align:'center'});y+=lineMm;
+        }
       }
       setFillColor(pdf, COLORS.accentSoft);
       setDrawColor(pdf, COLORS.border);
@@ -1310,6 +1487,9 @@ export async function generateProductPdf({
     const legacyFlow = premium && !block.isPromptBlock && /^(|text|plaintext|diagram|flow|ascii)$/.test(block.lang)
       ? parseLegacyFlow(block.value) : undefined;
     if (legacyFlow && renderFlowNodes(legacyFlow)) return;
+
+    const structured = premium && !block.isPromptBlock && /^(|text|plaintext|diagram|flow|ascii)$/.test(block.lang) ? parseStructuredVisual(block.value) : undefined;
+    if(structured && renderFlowNodes(structured.nodes,structured.title))return;
 
     // Explicit flow diagrams: only render unambiguous single-chain syntax as cards.
     // Any other code/ASCII remains unchanged rather than guessing its meaning.
@@ -1356,6 +1536,14 @@ export async function generateProductPdf({
       }
       const split = pdf.splitTextToSize(rawLine, maxCodeTextWidth);
       wrappedCodeLines.push(...split);
+    }
+
+    const visualFallback = premium && !block.isPromptBlock && (/^(diagram|flow)$/.test(block.lang)||looksLikeVisualDiagram(block.value));
+    if(visualFallback){
+      diagramFallbacks++;
+      const fullHeight=bottomLimit-contentTopMm;
+      if(wrappedCodeLines.length>rawLines.length||wrappedCodeLines.length*lineHeight+5>fullHeight)brokenDiagramFallbacks++;
+      else ensureSpace(wrappedCodeLines.length*lineHeight+7);
     }
 
     // Stream lines cleanly across pages inside light-gray background segments
@@ -1931,7 +2119,7 @@ export async function generateProductPdf({
     filename,
     pageCount: totalPages,
     tocEntriesCount: recordedToc.length,
-    editorialDiagnostics: {pages:diagnosticsPages,bodyFontReady:fontsReady,headingFontReady:editorialFontsReady,imageFallbacks},
+    editorialDiagnostics: {pages:diagnosticsPages,bodyFontReady:fontsReady,headingFontReady:editorialFontsReady,imageFallbacks,diagramFallbacks,brokenDiagramFallbacks},
   };
 }
 
