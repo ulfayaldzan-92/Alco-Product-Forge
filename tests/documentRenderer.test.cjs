@@ -1353,3 +1353,25 @@ test('unknown diagram is preserved and broken mobile geometry fails editorial QC
  assert.ok(inspectPdfResult('mobile',result).findings.some(f=>f.code==='DIAGRAM_REFLOW'&&f.severity==='FAIL'));
  assert.ok(extractFixturePdfPages(result.bytes).join(' ').includes('Unparsed Connector'));
 });
+
+test('V3 production paired comparison preserves both columns, continuation and order',async()=>{
+ const {parseStructuredVisual}=require('../src/lib/documentPdf.ts');
+ const sample="================================================================================\n                    PERUBAHAN POLA PIKIR ORANG TUA (MINDSET SHIFT)\n================================================================================\n   POLA PIKIR LAMA (KORBAN & REAKTIF)          POLA PIKIR BARU (PEMIMPIN & PROAKTIF)\n   -----------------------------------         -------------------------------------\n * \"Anakku sengaja merusak hariku.\"        ==> * \"Anakku sedang mengalami kesulitan\n                                                 memproses emosinya.\"\n * \"Bagaimana cara MENGHENTIKAN ini        ==> * \"Bagaimana cara MENJADI PELAMPUNG\n    secepatnya agar tak malu?\"                   aman bagi anak saya saat ini?\"\n * \"Pandangan orang asing mendefinisikan  ==> * \"Kepemimpinan emosional saya jauh\n    kualitas pengasuhan saya.\"                    lebih berharga dari penghakiman\n                                                 orang asing.\"\n================================================================================";
+ const parsed=parseStructuredVisual(sample);assert.equal(parsed?.title,'PERUBAHAN POLA PIKIR ORANG TUA (MINDSET SHIFT)');assert.equal(parsed?.nodes.length,3);
+ assert.match(parsed.nodes[1].grouped[0].details.join(' '),/MENGHENTIKAN ini secepatnya agar tak malu/);
+ assert.match(parsed.nodes[1].grouped[1].details.join(' '),/MENJADI PELAMPUNG aman bagi anak saya saat ini/);
+ assert.match(parsed.nodes[2].grouped[1].details.join(' '),/penghakiman orang asing/);
+ const fence=String.fromCharCode(96).repeat(3);const content='## Bab 1\n\n'+fence+'text\n'+sample+'\n'+fence;
+ const product=makeProduct({type:'ebook',title:'Perbandingan',content});
+ for(const format of ['a4','mobile']){const result=await generateProductPdf({product,brandName:'bundapintar.id',format});const all=extractFixturePdfPages(result.bytes).join(' ');for(const word of ['MINDSET SHIFT','merusak hariku','memproses emosinya','secepatnya agar tak malu','aman bagi anak saya saat ini','orang asing'])assert.ok(all.includes(word),format+' '+word);assert.equal(result.editorialDiagnostics.diagramFallbacks,0);assert.ok(!all.includes('==>'));assert.equal(product.content,content);if(process.env.APF_EDITORIAL_FIXTURE_DIR)require('node:fs').writeFileSync(require('node:path').join(process.env.APF_EDITORIAL_FIXTURE_DIR,'structured-v3-'+format+'.pdf'),result.bytes);}
+});
+test('V3 detects connector junctions, labelled ASCII frames and trees',async()=>{
+ const {parseStructuredVisual}=require('../src/lib/documentPdf.ts');
+ const boxed=['[ Fase ]','\u250c\u2500\u2500\u2500\u2510','\u2502 AlphaUnik \u2502','\u2514\u2500\u252c\u2500\u2518','  \u2502','  \u25bc','\u250c\u2500\u2500\u2500\u2510','\u2502 BetaUnik \u2502','\u2514\u2500\u2500\u2500\u2518'].join('\n');
+ const framed=['+----------------------+','| ANALISIS RESPON |','| [Skenario A] |','| Alpha ===> Beta |','| [Skenario B] |','| Gamma ===> Delta |','+----------------------+'].join('\n');
+ const tree=['[ Awal ]','\u2502','\u251c\u2500\u2500 CabangAlpha \u2500\u2500\u25ba AkhirAlpha','\u2502','\u2514\u2500\u2500 CabangBeta \u2500\u2500\u25ba AkhirBeta'].join('\n');
+ const acronym=['A ---> Alpha','B ---> Beta','C ---> Gamma'].join('\n');
+ assert.equal(parseStructuredVisual(boxed)?.nodes.length,2);assert.equal(parseStructuredVisual(framed)?.nodes.length,2);assert.equal(parseStructuredVisual(tree)?.nodes[1].grouped.length,2);assert.equal(parseStructuredVisual(acronym)?.nodes.length,3);
+ const fence=String.fromCharCode(96).repeat(3);const content=[boxed,framed,tree,acronym].map(d=>fence+'text\n'+d+'\n'+fence).join('\n\n');
+ for(const format of ['a4','mobile']){const result=await generateProductPdf({product:makeProduct({type:'ebook',title:'Struktur',content}),format});const all=extractFixturePdfPages(result.bytes).join(' ');for(const word of ['AlphaUnik','BetaUnik','Skenario A','Skenario B','CabangAlpha','AkhirAlpha','CabangBeta','AkhirBeta','Gamma'])assert.ok(all.includes(word),format+' '+word);assert.equal(result.editorialDiagnostics.diagramFallbacks,0);}
+});

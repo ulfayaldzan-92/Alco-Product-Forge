@@ -613,7 +613,7 @@ function parseBoxedVertical(lines:string[]):StructuredFlow|undefined {
   while(i<lines.length){
     if(!/^\s*\u250c\u2500+\u2510\s*$/.test(lines[i++]))return;
     const content:string[]=[];
-    while(i<lines.length&&!/^\s*\u2514\u2500+\u2518\s*$/.test(lines[i])){
+    while(i<lines.length&&!/^\s*\u2514\u2500+(?:\u252c\u2500+)?\u2518\s*$/.test(lines[i])){
       const row=/^\s*\u2502(.*?)\u2502\s*$/.exec(lines[i++]);if(!row)return;
       if(row[1].trim())content.push(row[1].trim());
     }
@@ -663,11 +663,110 @@ function parseForkVisual(lines:string[]):StructuredFlow|undefined {
   return{nodes};
 }
 
+
+// Two labelled columns with a directional arrow on each bullet pair.
+// A continuation belongs to its original column, not to the next bullet.
+function parsePairedComparison(lines:string[]):StructuredFlow|undefined {
+  if(lines.length<7 || !/^\s*={5,}\s*$/.test(lines[0]) || !/^\s*={5,}\s*$/.test(lines[2]) || !/^\s*={5,}\s*$/.test(lines.at(-1)??''))return;
+  const header=/^\s*(\S.*?\S)\s{2,}(\S.*?\S)\s*$/.exec(lines[3]);
+  if(!header||!/^\s*-{3,}\s{2,}-{3,}\s*$/.test(lines[4]))return;
+  const rightStart=lines[3].lastIndexOf(header[2]);
+  const nodes:FlowNode[]=[];
+  let active:FlowNode[]|undefined;
+  const push=()=>{if(active)nodes.push({title:active[0].title,details:[],grouped:active.map(child=>({...child,details:[child.details.join(' ')]})),edgeBefore:'none'});};
+  for(const raw of lines.slice(5,-1)){
+    const pair=/^\s*\*\s+(.+?)\s+={2,}>\s+\*\s+(.+?)\s*$/.exec(raw);
+    if(pair){push();active=[{title:header[1],details:[pair[1]]},{title:header[2],details:[pair[2]]}];continue;}
+    if(!active||/[<>]|^\s*\*/.test(raw))return;
+    const start=raw.search(/\S/);if(start<0)continue;
+    if(start>=rightStart-5){active[1].details.push(raw.trim());continue;}
+    const gaps=[...raw.matchAll(/\s{2,}(?=\S)/g)].filter(g=>g.index!>=start&&Math.abs(g.index!+g[0].length-rightStart)<=6);
+    if(gaps.length>1)return;
+    if(gaps.length===1){
+      const gap=gaps[0];const a=raw.slice(0,gap.index).trim(),b=raw.slice(gap.index!+gap[0].length).trim();
+      if(!a||!b)return;active[0].details.push(a);active[1].details.push(b);
+    }else if(raw.trimEnd().length<=rightStart-3)active[0].details.push(raw.trim());
+    else return;
+  }
+  push();
+  return nodes.length>=2?{title:lines[1].trim(),nodes}:undefined;
+}
+// Read single, complete ASCII frames. A literal interior vertical separator
+// remains a comparison; standalone groups are non-directional cards.
+function parseFramedVisual(source:string[]):StructuredFlow|undefined {
+  const border=/^\s*\+-{3,}\+\s*$/;
+  if(!border.test(source[0]??'')||!border.test(source.at(-1)??''))return;
+  const rows:string[]=[];
+  for(const line of source.slice(1,-1)){
+    if(border.test(line))continue;
+    const m=/^\s*\|(.*?)\|\s*$/.exec(line);if(!m)return;
+    if(m[1].trim())rows.push(m[1]);
+  }
+  if(rows.length<2)return;
+  const title=rows.shift()!.trim();
+  if(!title||/[|\[\]<>]/.test(title))return;
+  const data=rows.map(row=>row.trim());
+  // Exact pipe-separated comparison: preserve both columns and all continuation text.
+  if(rows.every(row=>row.split('|').length===2)){
+    const cols=rows.map(row=>row.split('|').map(cell=>cell.trim()));
+    if(!cols[0].every(Boolean))return;
+    const children:FlowNode[]=cols[0].map((heading,index)=>({title:heading,details:cols.slice(1).map(row=>row[index]).filter(Boolean)}));
+    if(children.some(child=>!child.details.length))return;
+    return {title,nodes:[{title:children[0].title,details:[],grouped:children,parallel:true}]};
+  }
+  // Do not guess at grids or turn writing-area placeholders into prose.
+  if(data.some(line=>/[|\u2500-\u257f]|_{8,}|\.{8,}/.test(line)))return;
+  const nodes:FlowNode[]=[];
+  const groupHeading=/^(?:\[([^\]]+)\]|((?:Langkah\s+\d+\s*:|\d+[.)])\s+.+)|([\p{Lu}][\p{Lu}\s]+:))(?:\s*(.+))?$/iu;
+  let active:FlowNode|undefined;
+  for(const line of data){
+    const m=groupHeading.exec(line);
+    if(m){
+      const label=(m[1]||m[2]||m[3]).trim();
+      const rest=m[4]?.trim();
+      active={title:label,details:rest?[rest.replace(/(?:[=-]{2,}>|\u2500+\u25ba)/g,'→')]:[],edgeBefore:'none'};
+      nodes.push(active);
+    }else if(active)active.details.push(line.replace(/(?:[=-]{2,}>|\u2500+\u25ba)/g,'→'));
+    else return {title,nodes:[{title:data[0].replace(/(?:[=-]{2,}>|\u2500+\u25ba)/g,'→'),details:data.slice(1).map(text=>text.replace(/(?:[=-]{2,}>|\u2500+\u25ba)/g,'→')),edgeBefore:'none'}]};
+  }
+  return nodes.length?{title,nodes}:undefined;
+}
+function parseTreeVisual(lines:string[]):StructuredFlow|undefined {
+  const root=simpleLabel.exec(lines[0]?.trim()??'');if(!root)return;
+  const children:FlowNode[]=[];
+  const intro:string[]=[];
+  let ended=false;
+  for(const raw of lines.slice(1)){
+    const line=raw.trim();
+    if(ended)return;
+    if(line==='\u2502')continue;
+    const branch=/^([\u251c\u2514])\u2500+(?:\u25ba\s*)?\s*(.+)$/.exec(line);
+    if(!branch){
+      if(children.length||/[\u2500-\u257f\u25b2\u25bc]/.test(line))return;
+      intro.push(line);continue;
+    }
+    const content=branch[2].split(/\s*\u2500+\u25ba\s*/);
+    if(content.some(part=>!part.trim()||/[\u2500-\u257f]/.test(part)))return;
+    children.push({title:content[0].trim(),details:content.slice(1).map(part=>'→ '+part.trim())});
+    ended=branch[1]==='\u2514';
+  }
+  if(!ended||children.length<2)return;
+  return {nodes:[{title:root[1],details:[...(root[2]?[root[2]]:[]),...intro]},{title:children[0].title,details:[],grouped:children,parallel:true,edgeBefore:'line'}]};
+}
+function parseAcronymVisual(lines:string[]):StructuredFlow|undefined {
+  if(lines.length<3||lines.length>12)return;
+  const parts=lines.map(line=>/^\s*([A-Z])\s+-{2,}>\s+(\S.*?)\s*$/.exec(line));
+  if(parts.some(part=>!part)||new Set(parts.map(part=>part![1])).size!==parts.length)return;
+  return {nodes:parts.map(part=>({title:part![1],details:[part![2]],edgeBefore:'none'}))};
+}
+
 // Narrow production patterns: framed horizontal sequences, sparse columns,
 // straight vertical sequences, and boxes. Existing parsers remain first choice.
 export function parseStructuredVisual(value:string):StructuredFlow|undefined {
   let lines=value.trimEnd().split(/\r?\n/).filter(line=>line.trim());
   if(lines.length>80)return;
+  const originalLines=[...lines];
+  const paired=parsePairedComparison(lines);if(paired)return paired;
   let title:string|undefined;
   const frame=/^\s*\+-{3,}\+\s*$/;
   if(frame.test(lines[0]??'')&&frame.test(lines.at(-1)??'')){
@@ -680,10 +779,10 @@ export function parseStructuredVisual(value:string):StructuredFlow|undefined {
     lines=interior;
     if(lines.length>1&&!lines[0].includes('[')&&lines[1].includes('[')){title=lines.shift()!.trim();}
   }
-  return parseHorizontalVisual(lines,title) ?? (!title?parseVerticalVisual(lines)??parseBoxedVertical(lines)??parseForkVisual(lines):undefined);
+  return parseHorizontalVisual(lines,title) ?? (!title?parseVerticalVisual(lines)??parseBoxedVertical(lines)??parseForkVisual(lines)??parseTreeVisual(lines)??parseAcronymVisual(lines):undefined) ?? parseFramedVisual(originalLines);
 }
 function looksLikeVisualDiagram(value:string):boolean {
-  return /[\u250c\u2510\u2514\u2518\u2534\u252c\u251c\u2524\u25bc\u2193]/.test(value) ||
+  return /^\s*={5,}\s*$/m.test(value)&&/(?:[=-]{2,}>|\u2192)/.test(value) || /[\u250c\u2510\u2514\u2518\u2534\u252c\u251c\u2524\u25bc\u2193]/.test(value) ||
     /(?:[=-]{2,}>|\u2192)/.test(value)&&(/\[[^\]]+\]/.test(value)||/^\s*\+-{3,}\+/m.test(value));
 }
 
@@ -1436,6 +1535,10 @@ export async function generateProductPdf({
     if (panels.some(panel => panel.height + panel.edgeHeight + 10 > fullHeight)) return false;
     const total = panels.reduce((sum, panel) => sum + panel.height + panel.edgeHeight, 0) + (panels.length - 1) * 6 + 5;
     if (total <= fullHeight) ensureSpace(total);
+    else if (title && panels.length > 1) {
+      const firstPairHeight = panels[0].height + panels[1].height + panels[1].edgeHeight + 12;
+      if(firstPairHeight <= fullHeight) ensureSpace(firstPairHeight);
+    }
     for (let index = 0; index < panels.length; index++) {
       const panel = panels[index];
       ensureSpace(panel.height + panel.edgeHeight + (index > 0 ? 6 : 0) + 3);
