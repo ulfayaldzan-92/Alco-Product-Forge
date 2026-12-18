@@ -4,7 +4,7 @@ import { MOBILE_PAGE_MM, type PdfEditorialFormat } from './documentLayout';
 import { editorialKitKey } from './editorialBrandKit';
 import { fingerprint } from './productionWire';
 
-export const EDITORIAL_QC_VERSION = 1;
+export const EDITORIAL_QC_VERSION = 2;
 export type EditorialFinding = { severity: 'FAIL'|'REVIEW'; code:string; detail:string; page?:number };
 export interface EditorialFormatReport { format: PdfEditorialFormat; status:'PASS'|'REVIEW'|'FAIL'; pages:number; bytes:number; findings:EditorialFinding[] }
 export interface EditorialQCReport { version:number; key:string; productId:string; checkedAt:number; formats:EditorialFormatReport[]; status:'FAIL'|'REVIEW'|'PASS'; visualReviewed:boolean }

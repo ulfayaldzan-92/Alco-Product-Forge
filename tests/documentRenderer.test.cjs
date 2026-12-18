@@ -1186,3 +1186,22 @@ test('Content QC detects empty chapters, duplication and evidence candidates; no
  assert.equal(await isContentReportCurrent(approved,fixed,brand,{title:'Other'}),false);
  assert.equal(p.content.includes('[TODO]'),true);
 });
+
+test('center-connected two-column flow and horizontal three-column flow render without ASCII artifacts; mobile TOC uses explicit chapters',async()=>{
+ const fence=String.fromCharCode(96).repeat(3);
+ const pair=['[ SumberUnik ]                 [ TujuanUnik ]','   (BESAR)      =======>        (TERBATAS)','   DetailKiriSatu               DetailKananSatu','   DetailKiriDua                DetailKananDua','                     ||','                     \\/','             [ PenghubungUnik ]','                     ||','                     \\/','              [ HasilUnik ]'].join('\n');
+ const triple=['[ StimulusUnik ]         [ EskalasiUnik ]         [ ManifestasiUnik ]','LampuTerang               AmigdalaPenuh            LedakanEmosi','SuaraBising    ===>       ProsesTengah    ===>     ResponsAkhir','LelahLapar                DetailTengah             DetailAkhir'].join('\n');
+ const content=['# Buku','## Bab 1: Awal','## SubbagianUnik','Materi pembuka.','## ContohUnik',fence+'text\n'+pair+'\n'+fence,fence+'text\n'+triple+'\n'+fence,'## Bab 2: Akhir','## LatihanUnik','Materi akhir.'].join('\n\n');
+ for(const format of ['a4','mobile']){
+  const product=makeProduct({type:'ebook',title:'Buku',content});
+  const result=await generateProductPdf({product,brandName:'bundapintar.id',format});
+  const pages=extractFixturePdfPages(result.bytes),body=pages.join(' '),toc=pages.filter(p=>p.includes('Daftar Isi')).join(' ');
+  for(const word of ['SumberUnik','TujuanUnik','DetailKiriSatu','DetailKananDua','PenghubungUnik','HasilUnik','StimulusUnik','EskalasiUnik','ManifestasiUnik','LampuTerang','DetailTengah','ResponsAkhir'])assert.ok(body.includes(word),format+' missing '+word);
+  assert.ok(!body.includes('=======>'));assert.ok(!body.includes('===>'));
+  assert.ok(toc.includes('Bab 1: Awal'));assert.ok(toc.includes('Bab 2: Akhir'));
+  assert.equal(toc.includes('SubbagianUnik'),format==='a4');
+  assert.equal(toc.includes('LatihanUnik'),format==='a4');
+  assert.ok(body.includes('LatihanUnik'));assert.equal(product.content,content);
+  if(process.env.APF_EDITORIAL_FIXTURE_DIR)require('node:fs').writeFileSync(require('node:path').join(process.env.APF_EDITORIAL_FIXTURE_DIR,'hardening-'+format+'.pdf'),result.bytes);
+ }
+});

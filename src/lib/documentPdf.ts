@@ -335,9 +335,10 @@ function wrapInlineNodes(
     }
 
     if (first.isWhitespace) {
-      if (currentTokens.length > 0) {
-        currentTokens.push(first);
-        currentWidth += measureToken(first);
+      if (currentTokens.length > 0 && (!justifyBody || !currentTokens.at(-1)?.isWhitespace)) {
+        const space=justifyBody?{...first,text:" "}:first;
+        currentTokens.push(space);
+        currentWidth += measureToken(space);
       }
       continue;
     }
@@ -465,7 +466,7 @@ function parseSectionDiagram(value: string): SectionDiagram | undefined {
   return { title, parts };
 }
 
-type FlowNode = { title: string; details: string[] };
+type FlowNode = { title: string; details: string[]; grouped?: FlowNode[] };
 
 // Only explicit right/down-directed sequences are eligible. All words stay in
 // their original order; indentation changes presentation, never relationships.
@@ -478,33 +479,46 @@ function parseLegacyFlow(value: string): FlowNode[] | undefined {
       return [{ title: first[1].trim(), details: [] }, ...steps.map(step => ({ title: step![1], details: [] }))];
     }
   }
-  // A labelled two-column comparison linked A -> B, followed by arrows below B.
-  // Whitespace-separated detail columns are accepted only when both have content.
-  const pair = /^\s*\[([^\]]+)\]\s{2,}\[([^\]]+)\]\s*$/.exec(lines[0] ?? '');
-  if (!pair || lines.length < 6 || lines.length > 32) return;
-  const label = /^\s*(\([^)]+\))\s+=+>\s+(\([^)]+\))\s*$/.exec(lines[1] ?? '');
-  if (!label) return;
-  const nodes: FlowNode[] = [
-    { title: pair[1].trim(), details: [label[1]] },
-    { title: pair[2].trim(), details: [label[2]] },
-  ];
-  const rightStart = lines[0].indexOf('[', lines[0].indexOf(']') + 1);
-  let i = 2;
-  for (; i < lines.length && lines[i].trim() !== '||'; i++) {
-    const cells = lines[i].trim().split(/\s{2,}/);
-    if (cells.length !== 2 || cells.some(cell => !cell || /[\[\]|<>]/.test(cell))) return;
-    nodes[0].details.push(cells[0]);
-    nodes[1].details.push(cells[1]);
+  // Explicit columns and arrows only. Preserve all labels and details; no
+  // inferred relationship if any row, arrow, or column is ambiguous.
+  const firstLine=lines[0]||'';
+  const headers=[...firstLine.matchAll(/\[([^\]]+)\]/g)];
+  if(headers.length<2||headers.length>4||firstLine.replace(/\[[^\]]+\]/g,'').trim()||lines.length<2||lines.length>32)return;
+  if(headers.some((h,i)=>i>0 && (h.index!-(headers[i-1].index!+headers[i-1][0].length))<2))return;
+  const nodes:FlowNode[]=headers.map(h=>({title:h[1].trim(),details:[]}));
+  const edges=new Set<number>();
+  let i=1;
+  for(;i<lines.length&&lines[i].trim()!=='||';i++){
+    // Arrow separators need not be surrounded by two spaces.
+    const row=lines[i].trim().replace(/\s+((?:=+|-{2,})>)\s+/g,'  $1  ');
+    const cells=row.split(/\s{2,}/);let column=0,afterArrow=false;
+    for(const cell of cells){
+      if(/^(?:=+|-{2,})>$/.test(cell)){
+        if(column===0||column>=nodes.length||afterArrow)return;
+        edges.add(column-1);afterArrow=true;
+      }else{
+        if(column>=nodes.length||!cell||/[\[\]|<>]/.test(cell))return;
+        nodes[column++].details.push(cell);afterArrow=false;
+      }
+    }
+    if(column!==nodes.length||afterArrow)return;
   }
-  // Require the first downward arrow to be under the right-hand node.
-  if (i === lines.length || lines[i].indexOf('||') < rightStart - 3) return;
-  for (; i < lines.length; i += 3) {
-    if (lines[i]?.trim() !== '||' || lines[i + 1]?.trim() !== '\\/') return;
-    const step = /^\s*\[([^\]]+)\]\s*$/.exec(lines[i + 2] ?? '');
-    if (!step) return;
-    nodes.push({ title: step[1].trim(), details: [] });
+  if(edges.size!==nodes.length-1||nodes.some(n=>!n.title||!n.details.length))return;
+  if(i===lines.length)return nodes;
+  // A down-arrow centered between the columns applies to the linked group,
+  // not exclusively to either column. Keep the linked pair together.
+  const arrowX=lines[i].indexOf('||');
+  const firstX=headers[0].index!,lastX=headers.at(-1)!.index!;
+  if(arrowX<firstX+2||arrowX>lastX+headers.at(-1)![0].length+3)return;
+  const continuation:FlowNode[]=[];
+  for(;i<lines.length;i+=3){
+    if(lines[i]?.trim()!=='||'||lines[i+1]?.trim()!=='\\/')return;
+    const step=/^\s*\[([^\]]+)\]\s*$/.exec(lines[i+2]||'');
+    if(!step)return;
+    continuation.push({title:step[1].trim(),details:[]});
   }
-  return nodes.length >= 3 ? nodes : undefined;
+  if(!continuation.length)return;
+  return arrowX>=lastX-3?[...nodes,...continuation]:[{title:nodes[0].title,details:[],grouped:nodes},...continuation];
 }
 
 function drawWrappedLines(
@@ -722,6 +736,10 @@ export async function generateProductPdf({
   let coverPageNumber: number | null = null;
   let tocPageNumber: number | null = null;
   const recordedToc: RenderedTocItem[] = [];
+  const explicitChapter = /^(?:bab|chapter)\s+\d+(?:\s|[:.\-–—]|$)/i;
+  const explicitChapters = new Set(bodyBlocks.flatMap(b=>b.type==="heading" && b.depth>=2 && explicitChapter.test(b.plainText.trim())?[normalizeHeading(b.plainText)]:[]));
+  const explicitChapterMode = premium && explicitChapters.size>=2;
+  let insideExplicitChapter=false;
 
   const decodedCover = product.coverImage ? decodeDataUrlImage(product.coverImage) : null;
   const shouldDrawDedicatedCover =
@@ -1213,7 +1231,7 @@ export async function generateProductPdf({
     };
     if (nodes.some(node => !node.title.trim())) return false;
     const panels = nodes.map(node => {
-      const lines = [...wrap(node.title, true), ...node.details.flatMap(detail => wrap(detail, false))];
+      const lines = node.grouped ? node.grouped.flatMap((child,index)=>[...(index?wrap("↓",true):[]),...wrap(child.title,true),...child.details.flatMap(detail=>wrap(detail,false))]) : [...wrap(node.title, true), ...node.details.flatMap(detail => wrap(detail, false))];
       return { lines, height: lines.length * lineMm + 6 };
     });
     const fullHeight = bottomLimit - contentTopMm;
@@ -1414,9 +1432,13 @@ export async function generateProductPdf({
         }
 
         if (isTopLevel && (block.depth === 2 || block.depth === 3)) {
+          const major=explicitChapter.test(cleanHeading.trim());
+          const backMatter=/^(?:penutup|kesimpulan|daftar pustaka|referensi|bibliografi|lampiran|appendix|conclusion|references)(?:\s*[:.]|$)/i.test(cleanHeading.trim());
+          if(major) insideExplicitChapter=true;
+          const tocDepth=explicitChapterMode?(major||backMatter?2:insideExplicitChapter?3:block.depth):block.depth;
           recordedToc.push({
             text: cleanHeading,
-            depth: block.depth,
+            depth: tocDepth,
             pageNumber: pdf.getCurrentPageInfo().pageNumber,
           });
         }
