@@ -913,3 +913,41 @@ test('A4 and HP render the same saved ebook with full TOC and mobile table reflo
     }
   }
 });
+
+test('premium ebook keeps chapter content, adds navigation, explicit flow and saved illustrations across A4/HP', async () => {
+  const content = ['# Panduan Keluarga','## Bab 1: Persiapan','### SubBabUnik','ParagrafUtuh untuk praktik keluarga.','> CatatanPenting yang tetap utuh.', '| Kegiatan | Catatan | Hasil |', '| --- | --- | --- |', '| Latihan | Contoh | Selesai |','Nama: ....................','```diagram','Observasi -> Respons -> Evaluasi','```','## Bab 2: Evaluasi','### SubBabKedua','PenutupUtuh'].join('\n\n').replace(/```diagram\n\n/g,'```diagram\n').replace(/Evaluasi\n\n```/g,'Evaluasi\n```').replace(/(\|)\n\n(?=\|)/g,'$1\n');
+  const { encode } = require('fast-png');
+  const validImage = 'data:image/png;base64,' + Buffer.from(encode({width:80,height:50,channels:3,depth:8,data:new Uint8Array(80*50*3).fill(170)})).toString('base64');
+  const product = {...makeProduct({type:'ebook',title:'Panduan Keluarga',content}), illustrations:[validImage,validImage]};
+  for (const format of ['a4','mobile']) {
+    const result = await generateProductPdf({product, brandName:'Bunda Pintar', niche:'Panduan keluarga', format});
+    const pages=extractFixturePdfPages(result.bytes);
+    const toc=pages.filter(page=>page.includes('Daftar Isi')).join(' ');
+    const body=pages.filter(page=>!page.includes('Daftar Isi')).join(' ');
+    assert.equal(product.content, content);
+    assert.ok(toc.includes('Bab 1: Persiapan'));
+    assert.equal(toc.includes('SubBabUnik'), format==='a4');
+    for(const word of ['ParagrafUtuh','SubBabUnik','CatatanPenting','Latihan','Contoh','Selesai','Observasi','Respons','Evaluasi','PenutupUtuh','Ilustrasi Pendukung','Ilustrasi 1']) assert.ok(body.includes(word),format+' '+word);
+    assert.ok(!body.includes('Ilustrasi 2'));
+    const raw=Buffer.from(result.bytes).toString('latin1');
+    assert.match(raw,/\/Outlines/);
+    assert.ok(/\/Subtype\s*\/Image/.test(raw), 'PDF must actually embed the illustration');
+    if(process.env.APF_EDITORIAL_FIXTURE_DIR) require('node:fs').writeFileSync(require('node:path').join(process.env.APF_EDITORIAL_FIXTURE_DIR, 'premium-'+format+'.pdf'),result.bytes);
+  }
+});
+
+test('preview cache invalidates on illustration additions and removals', async () => {
+  const {createProductPdfArtifactLoader}=require('../src/lib/documentPdf.ts');
+  let count=0;
+  const load=createProductPdfArtifactLoader(async()=>({bytes:Uint8Array.of(++count),filename:'x.pdf',pageCount:1}));
+  const product={...makeProduct({type:'ebook',title:'Fixture',content:'Test'}),illustrations:[]};
+  const opts={product,brandName:'Fixture'};
+  const first=load(opts);
+  product.illustrations.push(TINY_PNG_DATA_URL);
+  const second=load(opts);
+  assert.notEqual(first,second);
+  assert.equal(load(opts),second);
+  product.illustrations.length=0;
+  assert.notEqual(load(opts),second);
+  await first;await second;
+});

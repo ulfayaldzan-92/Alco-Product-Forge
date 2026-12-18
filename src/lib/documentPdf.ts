@@ -70,7 +70,7 @@ interface ColorRgb {
   b: number;
 }
 
-const COLORS = {
+const BASE_COLORS = {
   ink: { r: 28, g: 25, b: 23 } as ColorRgb,
   muted: { r: 100, g: 94, b: 86 } as ColorRgb,
   subtle: { r: 148, g: 142, b: 134 } as ColorRgb,
@@ -82,6 +82,22 @@ const COLORS = {
   codeBg: { r: 243, g: 244, b: 246 } as ColorRgb,
   link: { r: 29, g: 78, b: 216 } as ColorRgb,
 };
+
+// Curated serif-led editorial palette; no claim that this is a registered brand kit.
+function getEditorialColors(productType: Product['type'], brandName: string) {
+  if (productType !== 'ebook') return BASE_COLORS;
+  const family = /bunda[\s.-]*pintar/i.test(brandName);
+  return {
+    ...BASE_COLORS,
+    ink: { r: 39, g: 46, b: 42 },
+    muted: { r: 72, g: 83, b: 77 },
+    subtle: { r: 87, g: 98, b: 91 },
+    accent: family ? { r: 49, g: 91, b: 75 } : { r: 116, g: 76, b: 46 },
+    accentSoft: family ? { r: 231, g: 240, b: 233 } : { r: 246, g: 237, b: 224 },
+    border: family ? { r: 196, g: 212, b: 201 } : { r: 219, g: 205, b: 191 },
+    surface: { r: 250, g: 247, b: 240 },
+  };
+}
 
 function setTextColor(pdf: jsPDF, c: ColorRgb) {
   pdf.setTextColor(c.r, c.g, c.b);
@@ -406,16 +422,16 @@ function drawWrappedLines(
       const textWidth = pdf.getTextWidth(token.text);
 
       if (token.mono && !token.isWhitespace) {
-        setFillColor(pdf, COLORS.codeBg);
+        setFillColor(pdf, BASE_COLORS.codeBg);
         pdf.rect(cursorX, cursorY - ptToMm(fontSizePt) * 0.85, textWidth + 1.2, ptToMm(fontSizePt) * 1.05, 'F');
-        setTextColor(pdf, COLORS.accent);
+        setTextColor(pdf, BASE_COLORS.accent);
         pdf.text(token.text, cursorX + 0.6, cursorY);
         cursorX += textWidth + 1.2;
       } else {
-        setTextColor(pdf, token.link ? COLORS.link : color);
+        setTextColor(pdf, token.link ? BASE_COLORS.link : color);
         pdf.text(token.text, cursorX, cursorY);
         if (token.link && !token.isWhitespace) {
-          setDrawColor(pdf, COLORS.link);
+          setDrawColor(pdf, BASE_COLORS.link);
           pdf.setLineWidth(0.2);
           pdf.line(cursorX, cursorY + 0.6, cursorX + textWidth, cursorY + 0.6);
         }
@@ -522,6 +538,8 @@ export async function generateProductPdf({
   }
 
   const profile: ProductLayoutProfile = getPdfLayoutProfile(product.type, format);
+  const premium = product.type === 'ebook';
+  const COLORS = getEditorialColors(product.type, brandName || '');
   const mobile = format === 'mobile';
   const pageFormat = mobile ? MOBILE_PAGE_MM : 'a4';
   const docModel = parseDocument(product.content, {
@@ -597,7 +615,7 @@ export async function generateProductPdf({
     const { pageWidth } = getPageMetrics();
     applyPdfFontStyle(pdf, fontsReady, {});
     pdf.setFontSize(typography.supporting.footerPt);
-    setTextColor(pdf, COLORS.subtle);
+    setTextColor(pdf, premium ? COLORS.accent : COLORS.subtle);
     const headerLeft = displayBrand ? `${displayBrand} · ${profile.label}` : profile.label;
     const available = pageWidth - margin * 2;
     if (mobile) {
@@ -636,13 +654,71 @@ export async function generateProductPdf({
     coverPageNumber = 1;
     const { pageWidth, pageHeight } = getPageMetrics();
 
-    if (decodedCover) {
+    // Text and image share the same bounded cover composition for ebook editions.
+    if (premium) {
+      setFillColor(pdf, COLORS.surface);
+      pdf.rect(0, 0, pageWidth, pageHeight, 'F');
+      setFillColor(pdf, COLORS.accent);
+      pdf.rect(0, 0, pageWidth, mobile ? 4 : 6, 'F');
+      applyPdfFontStyle(pdf, fontsReady, { bold: true });
+      pdf.setFontSize(typography.supporting.coverBrandPt);
+      setTextColor(pdf, COLORS.accent);
+      pdf.text(fitSingleLine(displayBrand || profile.label, pageWidth - margin * 2), margin, margin + 6);
+      let titleY = margin + (mobile ? 26 : 39);
+      if (decodedCover) {
+        const aspect = decodedCover.width / decodedCover.height;
+        const maxW = pageWidth - margin * 2;
+        const maxH = pageHeight * (mobile ? 0.27 : 0.43);
+        const drawW = Math.min(maxW, maxH * aspect);
+        const drawH = drawW / aspect;
+        const imgY = margin + 13;
+        try {
+          pdf.addImage(decodedCover.dataUrl, decodedCover.format, (pageWidth - drawW) / 2, imgY, drawW, drawH, undefined, 'FAST');
+          titleY = imgY + drawH + (mobile ? 9 : 14);
+        } catch { /* text cover remains usable */ }
+      }
+      const width = pageWidth - margin * 2;
+      const bottom = pageHeight - margin - 13;
+      let titlePt = decodedCover ? typography.cover.imageTitlePt : typography.cover.textTitlePt;
+      let nichePt = typography.cover.textNichePt;
+      let titleLines: string[] = [];
+      let nicheLines: string[] = [];
+      const measure = () => {
+        applyPdfFontStyle(pdf, fontsReady, { bold: true, serif: editorialFontsReady });
+        pdf.setFontSize(titlePt);
+        titleLines = pdf.splitTextToSize(displayTitle, width);
+        applyPdfFontStyle(pdf, fontsReady, {});
+        pdf.setFontSize(nichePt);
+        nicheLines = displayNiche ? pdf.splitTextToSize(displayNiche, width) : [];
+        return ptToMm(titlePt) * 1.25 * titleLines.length + (nicheLines.length ? 5 + ptToMm(nichePt) * 1.3 * nicheLines.length : 0);
+      };
+      while (titleY + measure() > bottom && (titlePt > 10 || nichePt > 8)) {
+        if (titlePt > 10) titlePt -= 0.5;
+        if (nichePt > 8) nichePt -= 0.25;
+      }
+      // For an unusually long title, preserve it rather than truncate silently.
+      if (titleY + measure() > bottom) throw new Error('Judul atau subjudul terlalu panjang untuk cover PDF.');
+      setFillColor(pdf, COLORS.accent);
+      pdf.rect(margin, titleY - 5, 24, 1.2, 'F');
+      applyPdfFontStyle(pdf, fontsReady, { bold: true, serif: editorialFontsReady });
+      pdf.setFontSize(titlePt);
+      setTextColor(pdf, COLORS.ink);
+      const titleLineHeight = ptToMm(titlePt) * 1.25;
+      titleLines.forEach((line, index) => pdf.text(line, margin, titleY + index * titleLineHeight));
+      applyPdfFontStyle(pdf, fontsReady, {});
+      pdf.setFontSize(nichePt);
+      setTextColor(pdf, COLORS.muted);
+      nicheLines.forEach((line, index) => pdf.text(line, margin, titleY + titleLines.length * titleLineHeight + 5 + index * ptToMm(nichePt) * 1.3));
+      setDrawColor(pdf, COLORS.accent);
+      pdf.setLineWidth(0.6);
+      pdf.line(margin, pageHeight - margin, pageWidth - margin, pageHeight - margin);
+    } else if (decodedCover) {
       // Cream editorial cover with proportional centered cover graphic (no image stretching!)
       setFillColor(pdf, COLORS.surface);
       pdf.rect(0, 0, pageWidth, pageHeight, 'F');
 
       const maxImgW = pageWidth - margin * 2;
-      const maxImgH = pageHeight * (mobile ? 0.32 : 0.56);
+      const maxImgH = pageHeight * (mobile ? 0.29 : 0.46);
       const aspect = decodedCover.width / decodedCover.height;
       let drawW = maxImgW;
       let drawH = drawW / aspect;
@@ -651,7 +727,7 @@ export async function generateProductPdf({
         drawW = drawH * aspect;
       }
       const imgX = (pageWidth - drawW) / 2;
-      const imgY = mobile ? 14 : 26;
+      const imgY = mobile ? 18 : 28;
 
       try {
         pdf.addImage(decodedCover.dataUrl, decodedCover.format, imgX, imgY, drawW, drawH, undefined, 'FAST');
@@ -898,7 +974,7 @@ export async function generateProductPdf({
   ) => {
     const { usableWidth, bottomLimit } = getPageMetrics();
     const width = boxWidth ?? usableWidth;
-    const clampedLines = Math.min(10, Math.max(1, lineCount));
+    const clampedLines = premium ? Math.max(1, lineCount) : Math.min(10, Math.max(1, lineCount));
     const lineGapMm = typography.worksheet.lineGapMm;
     const labelHeight = label ? 6.5 : 0;
     const totalHeight = labelHeight + clampedLines * lineGapMm + 4;
@@ -926,7 +1002,12 @@ export async function generateProductPdf({
       y += lineGapMm - typography.worksheet.lineBottomMm;
       setDrawColor(pdf, COLORS.border);
       pdf.setLineWidth(0.3);
-      pdf.line(startX, y, startX + width, y);
+      if (premium) {
+        setFillColor(pdf, COLORS.surface);
+        pdf.rect(startX, y - lineGapMm + typography.worksheet.lineBottomMm, width, lineGapMm, 'FD');
+      } else {
+        pdf.line(startX, y, startX + width, y);
+      }
       y += typography.worksheet.lineBottomMm;
       pageHasBodyContent = true;
     }
@@ -939,6 +1020,46 @@ export async function generateProductPdf({
     const lineHeight = typography.code.lineMm;
     const padX = 4;
     const maxCodeTextWidth = usableWidth - padX * 2;
+
+    // Explicit flow diagrams: only render unambiguous single-chain syntax as cards.
+    // Any other code/ASCII remains unchanged rather than guessing its meaning.
+    const chain = premium && !block.isPromptBlock && /^(diagram|flow)$/.test(block.lang)
+      ? block.value.trim().split(/\s*(?:->|→)\s*/).map(value => value.trim()) : [];
+    if (chain.length >= 2 && chain.length <= 12 && chain.every(value => value && value.length <= 160 && !value.includes('\n'))) {
+      y += 5;
+      const nodeWidth = usableWidth - 10;
+      const x = margin + 5;
+      const fontPt = profile.bodyFontSizePt;
+      applyPdfFontStyle(pdf, fontsReady, { bold: true });
+      pdf.setFontSize(fontPt);
+      for (let index = 0; index < chain.length; index++) {
+        applyPdfFontStyle(pdf, fontsReady, { bold: true });
+        pdf.setFontSize(fontPt);
+        const lines: string[] = pdf.splitTextToSize(sanitizeTextForPdf(chain[index]), nodeWidth - 8);
+        const lineMm = ptToMm(fontPt) * 1.4;
+        const height = lines.length * lineMm + 7;
+        ensureSpace(height + (index < chain.length - 1 ? 8 : 3));
+        setFillColor(pdf, COLORS.accentSoft);
+        setDrawColor(pdf, COLORS.border);
+        pdf.roundedRect(x, y - 3, nodeWidth, height, 2, 2, 'FD');
+        applyPdfFontStyle(pdf, fontsReady, { bold: true });
+        pdf.setFontSize(fontPt);
+        setTextColor(pdf, COLORS.ink);
+        lines.forEach((line, row) => pdf.text(line, x + nodeWidth / 2, y + 2 + row * lineMm, { align: 'center' }));
+        y += height + 1;
+        pageHasBodyContent = true;
+        if (index < chain.length - 1) {
+          setDrawColor(pdf, COLORS.accent);
+          const center = margin + usableWidth / 2;
+          pdf.line(center, y - 3, center, y + 1);
+          pdf.line(center - 1.5, y - 0.5, center, y + 1);
+          pdf.line(center + 1.5, y - 0.5, center, y + 1);
+          y += 6;
+        }
+      }
+      y += typography.code.blockAfterMm;
+      return;
+    }
 
     if (block.isPromptBlock || profile.highlightPromptBlocks) {
       ensureSpace(18);
@@ -1090,7 +1211,7 @@ export async function generateProductPdf({
           });
         }
 
-        const headingColor = block.depth === 3 ? COLORS.accent : COLORS.ink;
+        const headingColor = block.depth === 3 || (premium && block.depth === 2) ? COLORS.accent : COLORS.ink;
         y = drawWrappedLines(pdf, fontsReady, lines, margin, y, fontSizePt, headingColor);
 
         if (block.depth <= 2) {
@@ -1214,14 +1335,14 @@ export async function generateProductPdf({
           headStyles: {
             font: fontsReady ? 'DejaVuSans' : 'helvetica',
             fontStyle: 'bold',
-            fillColor: [COLORS.surface.r, COLORS.surface.g, COLORS.surface.b],
-            textColor: [COLORS.ink.r, COLORS.ink.g, COLORS.ink.b],
+            fillColor: premium ? [COLORS.accent.r, COLORS.accent.g, COLORS.accent.b] : [COLORS.surface.r, COLORS.surface.g, COLORS.surface.b],
+            textColor: premium ? [255, 255, 255] : [COLORS.ink.r, COLORS.ink.g, COLORS.ink.b],
             lineColor: [COLORS.border.r, COLORS.border.g, COLORS.border.b],
             lineWidth: 0.3,
           },
           alternateRowStyles: profile.inkLightChecklist
             ? { fillColor: [252, 251, 249] }
-            : { fillColor: [250, 248, 244] },
+            : { fillColor: [COLORS.surface.r, COLORS.surface.g, COLORS.surface.b] },
           columnStyles: stacked ? { 0: { cellWidth: activeMetrics.usableWidth * 0.38, fontStyle: 'bold' }, 1: { cellWidth: activeMetrics.usableWidth * 0.62 } } : columnStyles,
           didDrawPage: () => {
             drawRunningHeader();
@@ -1242,8 +1363,7 @@ export async function generateProductPdf({
         ensureSpace(typography.quote.minimumSpaceMm);
         const quoteX = margin + 4.5;
         const quoteWidth = usableWidth - 6;
-        const startY = y;
-        const startPage = pdf.getCurrentPageInfo().pageNumber;
+        let segmentY = y;
 
         for (const child of block.children) {
           if (child.type === 'paragraph') {
@@ -1262,8 +1382,15 @@ export async function generateProductPdf({
                 // Finish bar on previous page before breaking
                 setDrawColor(pdf, COLORS.accent);
                 pdf.setLineWidth(1.1);
-                pdf.line(margin + 1, startY - 3, margin + 1, y - 1);
+                if (!premium) pdf.line(margin + 1, segmentY - 3, margin + 1, y - 1);
                 startNewPage(currentPageOrientation);
+                segmentY = y;
+              }
+              if (premium) {
+                setFillColor(pdf, COLORS.accentSoft);
+                pdf.rect(margin, y - 3.5, usableWidth, line.height, 'F');
+                setFillColor(pdf, COLORS.accent);
+                pdf.rect(margin, y - 3.5, 1.5, line.height, 'F');
               }
               y = drawWrappedLines(
                 pdf,
@@ -1282,10 +1409,10 @@ export async function generateProductPdf({
           }
         }
 
-        if (pdf.getCurrentPageInfo().pageNumber === startPage) {
+        if (!premium) {
           setDrawColor(pdf, COLORS.accent);
           pdf.setLineWidth(1.1);
-          pdf.line(margin + 1, startY - 3, margin + 1, Math.max(startY, y - 2));
+          pdf.line(margin + 1, segmentY - 3, margin + 1, Math.max(segmentY, y - 2));
         }
         y += typography.quote.afterMm;
         break;
@@ -1303,49 +1430,41 @@ export async function generateProductPdf({
 
       case 'image': {
         const decoded = block.safe ? decodeDataUrlImage(block.url) : null;
-        if (!decoded) {
-          ensureSpace(10);
+        const caption = sanitizeTextForPdf(block.title || block.alt || '');
+        const drawCaption = (text: string, centered: boolean) => {
+          const fontPt = typography.supporting.captionPt;
           applyPdfFontStyle(pdf, fontsReady, { italic: true });
-          pdf.setFontSize(typography.supporting.missingImagePt);
-          setTextColor(pdf, COLORS.muted);
-          pdf.text(`[Ilustrasi: ${sanitizeTextForPdf(block.alt || 'Gambar')}]`, margin, y);
-          y += typography.supporting.missingImageAfterMm;
-          pageHasBodyContent = true;
-          break;
-        }
-
+          pdf.setFontSize(fontPt);
+          const lines: string[] = pdf.splitTextToSize(text, usableWidth);
+          const lineMm = ptToMm(fontPt) * 1.45;
+          for (const line of lines) {
+            ensureSpace(lineMm);
+            applyPdfFontStyle(pdf, fontsReady, { italic: true });
+            pdf.setFontSize(fontPt);
+            setTextColor(pdf, COLORS.muted);
+            pdf.text(line, centered ? margin + usableWidth / 2 : margin, y, { align: centered ? 'center' : 'left' });
+            y += lineMm;
+            pageHasBodyContent = true;
+          }
+          y += typography.supporting.captionAfterMm;
+        };
+        if (!decoded) { drawCaption('[Ilustrasi: ' + (caption || 'Gambar') + ']', false); break; }
         const aspect = decoded.width / decoded.height;
         const maxW = Math.min(usableWidth, 145);
-        const maxH = 95;
-        let drawW = maxW;
-        let drawH = drawW / aspect;
-        if (drawH > maxH) {
-          drawH = maxH;
-          drawW = drawH * aspect;
-        }
-
-        ensureSpace(drawH + 10);
+        const drawW = Math.min(maxW, 95 * aspect);
+        const drawH = drawW / aspect;
+        applyPdfFontStyle(pdf, fontsReady, { italic: true });
+        pdf.setFontSize(typography.supporting.captionPt);
+        const captionLines = caption ? pdf.splitTextToSize(caption, usableWidth).length : 0;
+        ensureSpace(drawH + typography.supporting.imageAfterMm + Math.min(captionLines, 2) * ptToMm(typography.supporting.captionPt) * 1.45 + 3);
         const imgX = margin + (usableWidth - drawW) / 2;
         try {
           pdf.addImage(decoded.dataUrl, decoded.format, imgX, y, drawW, drawH, undefined, 'FAST');
+          if (premium) { setDrawColor(pdf, COLORS.border); pdf.setLineWidth(0.3); pdf.rect(imgX, y, drawW, drawH); }
           y += drawH + typography.supporting.imageAfterMm;
-          if (block.title || block.alt) {
-            applyPdfFontStyle(pdf, fontsReady, { italic: true });
-            pdf.setFontSize(typography.supporting.captionPt);
-            setTextColor(pdf, COLORS.muted);
-            pdf.text(sanitizeTextForPdf(block.title || block.alt), margin + usableWidth / 2, y, {
-              align: 'center',
-            });
-            y += typography.supporting.captionAfterMm;
-          }
           pageHasBodyContent = true;
-        } catch {
-          applyPdfFontStyle(pdf, fontsReady, { italic: true });
-          pdf.setFontSize(typography.supporting.missingImagePt);
-          setTextColor(pdf, COLORS.muted);
-          pdf.text(`[Ilustrasi: ${sanitizeTextForPdf(block.alt || 'Gambar')}]`, margin, y);
-          y += typography.supporting.missingImageAfterMm;
-        }
+          if (caption) drawCaption(caption, true);
+        } catch { drawCaption('[Ilustrasi: ' + (caption || 'Gambar') + ']', false); }
         break;
       }
 
@@ -1367,6 +1486,19 @@ export async function generateProductPdf({
     renderSingleBlock(renderBlocks[i], renderBlocks[i + 1], true);
   }
 
+  // Saved assets without a semantic position are placed in a dedicated appendix;
+  // never attach an unlabelled picture to an arbitrary chapter.
+  if (premium) {
+    const usedImages = new Set(docModel.blocks.filter((block): block is Extract<DocumentBlock, { type: 'image' }> => block.type === 'image').map(block => block.url));
+    if (product.coverImage) usedImages.add(product.coverImage);
+    const images = [...new Set(product.illustrations ?? [])].filter(url => !usedImages.has(url) && !!decodeDataUrlImage(url));
+    if (images.length) {
+      const title = 'Ilustrasi Pendukung';
+      renderSingleBlock({ type: 'heading', depth: 2, id: 'editorial-illustrations', plainText: title, inlines: [{ type: 'text', value: title }] }, undefined);
+      images.forEach((url, index) => renderSingleBlock({ type: 'image', url, safe: true, alt: 'Ilustrasi ' + (index + 1) }, undefined));
+    }
+  }
+
   // Build all TOC pages after body pagination, then insert continuation pages before body.
   if (tocPageNumber !== null) {
     pdf.setPage(tocPageNumber);
@@ -1374,7 +1506,9 @@ export async function generateProductPdf({
     const firstY = contentTopMm + 2 + typography.toc.titleAfterMm + typography.toc.ruleAfterMm;
     const tocPages: Array<Array<{ entry: RenderedTocItem; line: string; y: number; last: boolean }>> = [[]];
     let tocY = firstY;
-    for (const entry of recordedToc) {
+    const visibleEntries = mobile && premium && recordedToc.some(entry => entry.depth === 2)
+      ? recordedToc.filter(entry => entry.depth === 2) : recordedToc;
+    for (const entry of visibleEntries) {
       const indent = entry.depth === 3 ? (mobile ? 4 : 6) : 0;
       const fontPt = entry.depth === 2 ? typography.toc.majorPt : typography.toc.minorPt;
       applyPdfFontStyle(pdf, fontsReady, { bold: entry.depth === 2 });
@@ -1395,6 +1529,12 @@ export async function generateProductPdf({
     for (let i = 1; i <= extraPages; i++) {
       pdf.addPage(pageFormat, 'portrait');
       pdf.movePage(pdf.getNumberOfPages(), tocPageNumber + i);
+    }
+    // Keep every subheading accessible in the document bookmark tree.
+    let outlineParent: ReturnType<typeof pdf.outline.add> | null = null;
+    for (const entry of recordedToc) {
+      if (entry.depth === 2) outlineParent = pdf.outline.add(null, entry.text, { pageNumber: entry.pageNumber + extraPages });
+      else pdf.outline.add(outlineParent, entry.text, { pageNumber: entry.pageNumber + extraPages });
     }
     tocPages.forEach((rows, index) => {
       pdf.setPage(tocPageNumber! + index);
@@ -1452,6 +1592,16 @@ export async function generateProductPdf({
     }
 
     pdf.text(`Halaman ${p} dari ${totalPages}`, pageWidth - margin, footerY, { align: 'right' });
+    if (premium && tocPageNumber !== null) {
+      const pageLabelWidth = pdf.getTextWidth(`Halaman ${p} dari ${totalPages}`);
+      const linkLabel = 'Daftar isi';
+      const linkWidth = pdf.getTextWidth(linkLabel);
+      const centerX = margin + (pageWidth - 2 * margin - pageLabelWidth - linkWidth) / 2;
+      // Separate navigation line from brand/watermark, avoiding overlap.
+      setTextColor(pdf, COLORS.accent);
+      pdf.text(linkLabel, Math.max(margin, centerX), footerY - 6);
+      pdf.link(Math.max(margin, centerX), footerY - 10, linkWidth, 5, { pageNumber: tocPageNumber });
+    }
   }
 
   const arrayBuffer = pdf.output('arraybuffer');
@@ -1479,12 +1629,12 @@ export interface PdfArtifact {
 export function createProductPdfArtifactLoader(render = generateProductPdf) {
   let cached: { inputs: unknown[]; result: Promise<PdfArtifact> } | undefined;
   return (options: PdfExportOptions): Promise<PdfArtifact> => {
-    const snapshot = { ...options, product: { ...options.product } };
+    const snapshot = { ...options, product: { ...options.product, illustrations: [...(options.product.illustrations ?? [])] } };
     const { product, brandName, niche, watermark } = snapshot;
     const inputs = [product.id, product.type, product.title, product.content, product.coverImage,
-      brandName, niche, watermark, snapshot.format ?? 'a4'];
+      brandName, niche, watermark, snapshot.format ?? 'a4', ...(product.illustrations ?? [])];
     const previous = cached;
-    if (previous && inputs.every((input, index) => input === previous.inputs[index])) return previous.result;
+    if (previous && inputs.length === previous.inputs.length && inputs.every((input, index) => input === previous.inputs[index])) return previous.result;
     const result = render(snapshot).then(({ bytes, filename, pageCount }) => ({
       bytes, filename, pageCount, mimeType: 'application/pdf' as const,
     }));
