@@ -28,7 +28,7 @@ import {
 } from 'lucide-react';
 import { Project, ProductType, Product } from '../types';
 import { UnifiedDocumentPreview } from './UnifiedDocumentPreview';
-import { generateProductPdf } from '../lib/documentPdf';
+import { ProductPdfPreview, useProductPdfPreview } from './ProductPdfPreview';
 import {
   generateProductDocx,
   generatePromptPackText,
@@ -83,6 +83,8 @@ export const ProductLibrary: React.FC<ProductLibraryProps> = ({
 
   const [exportingLibrary, setExportingLibrary] = useState(false);
 
+  const pdfOutput = useProductPdfPreview(() => showNotification('Pratinjau PDF gagal dibuat.', 'error'));
+
   const handleDownloadPDF = async (product: Product) => {
     const projectSnapshot = captureProjectExportSnapshot(activeProject);
     const brandName = activeProject.brandIntelligence.brand_name;
@@ -94,17 +96,7 @@ export const ProductLibrary: React.FC<ProductLibraryProps> = ({
         projectSnapshot,
         formatLabel: 'PDF',
         buildPayload: async () => {
-          const result = await generateProductPdf({
-            product,
-            brandName,
-            niche,
-            watermark: '',
-          });
-          return {
-            bytes: result.bytes,
-            filename: result.filename,
-            mimeType: 'application/pdf',
-          };
+          return pdfOutput.loadPdf({ product, brandName, niche, watermark: '' });
         },
         saveToDesktop: onSaveDesktopOutput,
         triggerBrowserDownload: triggerFileDownload,
@@ -335,7 +327,15 @@ export const ProductLibrary: React.FC<ProductLibraryProps> = ({
                     Copy Markdown
                   </button>
 
-                  <button
+                  {selectedProduct.type === 'ebook' && (
+                      <button type="button" disabled={exportingLibrary || pdfOutput.previewPending}
+                        onClick={() => void pdfOutput.openPreview({ product: selectedProduct, brandName: activeProject.brandIntelligence.brand_name, niche: activeProject.brandIntelligence.niche, watermark: '' })}
+                        className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-xs font-semibold disabled:opacity-50">
+                        {pdfOutput.previewPending ? 'Menyiapkan PDF…' : 'Pratinjau PDF'}
+                      </button>
+                    )}
+                    {pdfOutput.preview && <ProductPdfPreview artifact={pdfOutput.preview} onClose={pdfOutput.closePreview} />}
+                    <button
                     onClick={() => void handleDownloadPDF(selectedProduct)}
                     disabled={exportingLibrary}
                     className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--text)] text-[var(--surface)] hover:opacity-90 disabled:opacity-50 rounded-lg text-xs font-bold cursor-pointer disabled:cursor-not-allowed"

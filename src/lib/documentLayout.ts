@@ -6,7 +6,7 @@
 import type { ProductType } from '../types';
 
 export const PDF_TYPOGRAPHY = {
-  paragraph: { afterMm: 2.2, maximumSpaceExpansion: 0.5, minimumFillForPartialJustify: 0.9 },
+  paragraph: { alignment: 'left' as 'left' | 'justify', afterMm: 2.2, maximumSpaceExpansion: 0.5, minimumFillForPartialJustify: 0.9 },
   cover: { imageTitlePt: 22, textTitlePt: 26, imageTitleLineMm: 9.5, textTitleLineMm: 11, imageNichePt: 11, textNichePt: 12 },
   heading: {
     sizePt: { 1: 17, 2: 14, 3: 11.5, 4: 10.5, 5: 10, 6: 9.5 },
@@ -50,8 +50,7 @@ export interface ProductLayoutProfile {
   marginMm: number;
   bodyFontSizePt: number;
   lineHeightMultiplier: number;
-  justifyBody?: boolean;
-  typography?: typeof PDF_TYPOGRAPHY;
+  typography?: typeof PDF_TYPOGRAPHY & { headingFamily?: 'Lora' };
 }
 
 export const PRODUCT_LAYOUT_PROFILES: Record<ProductType, ProductLayoutProfile> = {
@@ -71,10 +70,10 @@ export const PRODUCT_LAYOUT_PROFILES: Record<ProductType, ProductLayoutProfile> 
     marginMm: 20,
     bodyFontSizePt: 10.5,
     lineHeightMultiplier: 1.5,
-    justifyBody: true,
     typography: {
       ...PDF_TYPOGRAPHY,
-      paragraph: { ...PDF_TYPOGRAPHY.paragraph, afterMm: 3 },
+      headingFamily: 'Lora',
+      paragraph: { ...PDF_TYPOGRAPHY.paragraph, alignment: 'justify', afterMm: 3 },
     },
   },
   workbook: {

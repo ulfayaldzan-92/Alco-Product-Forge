@@ -533,7 +533,7 @@ export async function generateProductPdf({
   });
   const fontsReady = registerPdfFonts(pdf);
   let editorialFontsReady = false;
-  if (product.type === 'ebook') {
+  if (profile.typography?.headingFamily === 'Lora') {
     try {
       await registerPdfEditorialFonts(pdf);
       editorialFontsReady = true;
@@ -1089,7 +1089,7 @@ export async function generateProductPdf({
       }
 
       case 'paragraph': {
-        const justifyBody = isTopLevel && profile.justifyBody === true;
+        const justifyBody = isTopLevel && typography.paragraph.alignment === 'justify';
         const lines = wrapInlineNodes(
           pdf,
           fontsReady,
@@ -1430,5 +1430,31 @@ export async function generateProductPdf({
     filename,
     pageCount: totalPages,
     tocEntriesCount: recordedToc.length,
+  };
+}
+
+export interface PdfArtifact {
+  bytes: Uint8Array;
+  filename: string;
+  pageCount: number;
+  mimeType: 'application/pdf';
+}
+
+// Keep at most one in-flight or completed artifact per screen.
+export function createProductPdfArtifactLoader(render = generateProductPdf) {
+  let cached: { inputs: unknown[]; result: Promise<PdfArtifact> } | undefined;
+  return (options: PdfExportOptions): Promise<PdfArtifact> => {
+    const snapshot = { ...options, product: { ...options.product } };
+    const { product, brandName, niche, watermark } = snapshot;
+    const inputs = [product.id, product.type, product.title, product.content, product.coverImage,
+      brandName, niche, watermark];
+    const previous = cached;
+    if (previous && inputs.every((input, index) => input === previous.inputs[index])) return previous.result;
+    const result = render(snapshot).then(({ bytes, filename, pageCount }) => ({
+      bytes, filename, pageCount, mimeType: 'application/pdf' as const,
+    }));
+    cached = { inputs, result };
+    void result.catch(() => { if (cached?.result === result) cached = undefined; });
+    return result;
   };
 }

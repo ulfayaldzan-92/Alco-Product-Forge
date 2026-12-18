@@ -56,7 +56,7 @@ import {
   type TemplateFormatStyle,
   type TemplatePeriod,
 } from '../lib/productProfiles';
-import { generateProductPdf } from '../lib/documentPdf';
+import { ProductPdfPreview, useProductPdfPreview } from './ProductPdfPreview';
 import {
   generateProductDocx,
   generatePromptPackText,
@@ -568,6 +568,8 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
     }
   };
 
+  const pdfOutput = useProductPdfPreview(() => showNotification('Pratinjau PDF gagal dibuat.', 'error'));
+
   const handleDownloadPDF = async () => {
     if (!generatedProduct) return;
     const projectSnapshot = captureProjectExportSnapshot(activeProject);
@@ -582,17 +584,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
         projectSnapshot,
         formatLabel: 'PDF',
         buildPayload: async () => {
-          const result = await generateProductPdf({
-            product: productSnapshot,
-            brandName,
-            niche,
-            watermark,
-          });
-          return {
-            bytes: result.bytes,
-            filename: result.filename,
-            mimeType: 'application/pdf',
-          };
+          return pdfOutput.loadPdf({ product: productSnapshot, brandName, niche, watermark });
         },
         saveToDesktop: onSaveDesktopOutput,
         triggerBrowserDownload: triggerFileDownload,
@@ -1514,6 +1506,14 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                       Google Docs Copy
                     </button>
 
+                    {generatedProduct.type === 'ebook' && (
+                      <button type="button" disabled={isGeneratingAny || pdfOutput.previewPending}
+                        onClick={() => void pdfOutput.openPreview({ product: generatedProduct, brandName: activeProject.brandIntelligence.brand_name, niche: activeProject.brandIntelligence.niche, watermark: pdfWatermark })}
+                        className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-xs font-semibold disabled:opacity-50">
+                        {pdfOutput.previewPending ? 'Menyiapkan PDF…' : 'Pratinjau PDF'}
+                      </button>
+                    )}
+                    {pdfOutput.preview && <ProductPdfPreview artifact={pdfOutput.preview} onClose={pdfOutput.closePreview} />}
                     <button
                       onClick={handleDownloadPDF}
                       disabled={isGeneratingAny}

@@ -857,3 +857,28 @@ test('A4 ebook PDF export falls back when fetching custom fonts fails', () => {
   `;
   execFileSync(process.execPath, ['-e', probe], { timeout: 20_000 });
 });
+
+test('preview and download share PDF bytes for the same saved snapshot and refresh on edits', async () => {
+  const { createProductPdfArtifactLoader } = require('../src/lib/documentPdf.ts');
+  const seen = [];
+  const load = createProductPdfArtifactLoader(async options => {
+    await Promise.resolve();
+    seen.push(options);
+    return { bytes: Uint8Array.from([seen.length]), filename: 'ebook.pdf', pageCount: 1 };
+  });
+  const options = {
+    product: makeProduct({ type: 'ebook', title: 'Snapshot', content: 'Original' }),
+    brandName: 'Fixture', watermark: 'Preview',
+  };
+  const preview = load(options);
+  const download = load({ ...options, product: { ...options.product } });
+  assert.equal(preview, download);
+  options.product.content = 'Updated';
+  const updated = load(options);
+  assert.notEqual(updated, preview);
+  assert.equal((await preview).bytes, (await download).bytes);
+  assert.equal((await updated).bytes[0], 2);
+  assert.equal(seen[0].product.content, 'Original');
+  assert.equal(seen[1].product.content, 'Updated');
+  assert.notEqual(load({ ...options, watermark: 'Different' }), updated);
+});
