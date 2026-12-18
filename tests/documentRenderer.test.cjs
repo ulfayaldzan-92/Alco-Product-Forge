@@ -881,4 +881,35 @@ test('preview and download share PDF bytes for the same saved snapshot and refre
   assert.equal(seen[0].product.content, 'Original');
   assert.equal(seen[1].product.content, 'Updated');
   assert.notEqual(load({ ...options, watermark: 'Different' }), updated);
+  const a4 = load({ ...options, format: 'a4' });
+  const mobile = load({ ...options, format: 'mobile' });
+  assert.notEqual(mobile, a4);
+  assert.equal(load({ ...options, format: 'mobile' }), mobile);
+});
+
+test('A4 and HP render the same saved ebook with full TOC and mobile table reflow', async () => {
+  const chapterTitles = Array.from({length: 27}, (_,i) => 'Bab ' + (i+1) + ': Panduan praktik keluarga dengan penjelasan lengkap dan penanda BabPenanda' + (i+1));
+  const content = ['# Uji Editorial', ...chapterTitles.flatMap((title,i) => ['## '+title, '', 'IsiUnik'+(i+1)+' untuk keluarga dan latihan harian.', '']), '| Nama | Waktu | Catatan | Hasil |', '| --- | --- | --- | --- |', '| DataSatu | DataDua | DataTiga | DataEmpat |', '', 'PenutupUnik'].join('\n');
+  const product = makeProduct({type:'ebook', title:'Uji Editorial', content});
+  for(const format of ['a4','mobile']){
+    const result = await generateProductPdf({product, brandName:'Bunda Pintar', format});
+    const pages = extractFixturePdfPages(result.bytes);
+    const tocPages = pages.filter(page => page.includes('Daftar Isi'));
+    assert.ok(tocPages.length > 1, format+' TOC must paginate');
+    const toc = tocPages.join(' ');
+    const body = pages.filter(page => !page.includes('Daftar Isi')).join(' ');
+    for(let i=1;i<=27;i++){
+      assert.ok(toc.includes('BabPenanda'+i), format+' missing TOC '+i);
+      assert.ok(body.includes('IsiUnik'+i), format+' missing content '+i);
+    }
+    for(const word of ['DataSatu','DataDua','DataTiga','DataEmpat','PenutupUnik']) assert.ok(body.includes(word), format+' missing '+word);
+    assert.equal(result.tocEntriesCount, 27);
+    assert.equal(product.content, content);
+    assert.equal(result.filename.endsWith('_HP.pdf'), format==='mobile');
+    for(let p=1;p<=result.pageCount;p++){
+      result.pdf.setPage(p);
+      assert.ok(Math.abs(result.pdf.internal.pageSize.getWidth()-(format==='mobile'?108:210))<0.1);
+      assert.ok(Math.abs(result.pdf.internal.pageSize.getHeight()-(format==='mobile'?192:297))<0.1);
+    }
+  }
 });

@@ -156,6 +156,7 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
     : prompt;
   const [config, setConfig] = useState<ProductProfileConfig>(DEFAULT_PRODUCT_PROFILE_CONFIG);
   const [pdfWatermark, setPdfWatermark] = useState('');
+  const [pdfFormat, setPdfFormat] = useState<'a4' | 'mobile'>('a4');
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   const updateConfig = <K extends keyof ProductProfileConfig>(key: K, value: ProductProfileConfig[K]) => {
@@ -582,9 +583,9 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
     try {
       await deliverProductExport({
         projectSnapshot,
-        formatLabel: 'PDF',
+        formatLabel: pdfFormat === 'mobile' ? 'PDF HP' : 'PDF',
         buildPayload: async () => {
-          return pdfOutput.loadPdf({ product: productSnapshot, brandName, niche, watermark });
+          return pdfOutput.loadPdf({ product: productSnapshot, brandName, niche, watermark, format: pdfFormat });
         },
         saveToDesktop: onSaveDesktopOutput,
         triggerBrowserDownload: triggerFileDownload,
@@ -1506,9 +1507,13 @@ export const ProductGenerator: React.FC<ProductGeneratorProps> = ({
                       Google Docs Copy
                     </button>
 
+                    <select aria-label="Format PDF" value={pdfFormat} disabled={isGeneratingAny || pdfOutput.previewPending} onChange={(e) => setPdfFormat(e.target.value as 'a4' | 'mobile')} className="px-2 py-1.5 bg-[var(--surface2)] text-[var(--text)] border border-[var(--border)] rounded-lg text-xs">
+                      <option value="a4">A4</option>
+                      <option value="mobile">HP (9:16)</option>
+                    </select>
                     {generatedProduct.type === 'ebook' && (
                       <button type="button" disabled={isGeneratingAny || pdfOutput.previewPending}
-                        onClick={() => void pdfOutput.openPreview({ product: generatedProduct, brandName: activeProject.brandIntelligence.brand_name, niche: activeProject.brandIntelligence.niche, watermark: pdfWatermark })}
+                        onClick={() => void pdfOutput.openPreview({ product: generatedProduct, brandName: activeProject.brandIntelligence.brand_name, niche: activeProject.brandIntelligence.niche, watermark: pdfWatermark, format: pdfFormat })}
                         className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-xs font-semibold disabled:opacity-50">
                         {pdfOutput.previewPending ? 'Menyiapkan PDF…' : 'Pratinjau PDF'}
                       </button>

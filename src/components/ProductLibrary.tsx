@@ -82,6 +82,7 @@ export const ProductLibrary: React.FC<ProductLibraryProps> = ({
   });
 
   const [exportingLibrary, setExportingLibrary] = useState(false);
+  const [pdfFormat, setPdfFormat] = useState<'a4' | 'mobile'>('a4');
 
   const pdfOutput = useProductPdfPreview(() => showNotification('Pratinjau PDF gagal dibuat.', 'error'));
 
@@ -94,9 +95,9 @@ export const ProductLibrary: React.FC<ProductLibraryProps> = ({
     try {
       await deliverProductExport({
         projectSnapshot,
-        formatLabel: 'PDF',
+        formatLabel: pdfFormat === 'mobile' ? 'PDF HP' : 'PDF',
         buildPayload: async () => {
-          return pdfOutput.loadPdf({ product, brandName, niche, watermark: '' });
+          return pdfOutput.loadPdf({ product, brandName, niche, watermark: '', format: pdfFormat });
         },
         saveToDesktop: onSaveDesktopOutput,
         triggerBrowserDownload: triggerFileDownload,
@@ -327,9 +328,13 @@ export const ProductLibrary: React.FC<ProductLibraryProps> = ({
                     Copy Markdown
                   </button>
 
+                  <select aria-label="Format PDF" value={pdfFormat} disabled={exportingLibrary || pdfOutput.previewPending} onChange={(e) => setPdfFormat(e.target.value as 'a4' | 'mobile')} className="px-2 py-1.5 bg-[var(--surface2)] text-[var(--text)] border border-[var(--border)] rounded-lg text-xs">
+                    <option value="a4">A4</option>
+                    <option value="mobile">HP (9:16)</option>
+                  </select>
                   {selectedProduct.type === 'ebook' && (
                       <button type="button" disabled={exportingLibrary || pdfOutput.previewPending}
-                        onClick={() => void pdfOutput.openPreview({ product: selectedProduct, brandName: activeProject.brandIntelligence.brand_name, niche: activeProject.brandIntelligence.niche, watermark: '' })}
+                        onClick={() => void pdfOutput.openPreview({ product: selectedProduct, brandName: activeProject.brandIntelligence.brand_name, niche: activeProject.brandIntelligence.niche, watermark: '', format: pdfFormat })}
                         className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-xs font-semibold disabled:opacity-50">
                         {pdfOutput.previewPending ? 'Menyiapkan PDF…' : 'Pratinjau PDF'}
                       </button>

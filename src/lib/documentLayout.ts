@@ -34,6 +34,9 @@ export const PDF_TYPOGRAPHY = {
   toc: { titlePt: 16, majorPt: 10.5, minorPt: 9.2, titleAfterMm: 4, ruleAfterMm: 9, majorRowMm: 6.8, minorRowMm: 5.5 },
 };
 
+export type PdfEditorialFormat = 'a4' | 'mobile';
+export const MOBILE_PAGE_MM: [number, number] = [108, 192];
+
 export interface ProductLayoutProfile {
   type: ProductType;
   label: string;
@@ -202,4 +205,29 @@ export function getProductLayoutProfile(productType?: ProductType): ProductLayou
     return PRODUCT_LAYOUT_PROFILES.ebook;
   }
   return PRODUCT_LAYOUT_PROFILES[productType];
+}
+
+/** Same document model; mobile overrides presentation only. */
+export function getPdfLayoutProfile(productType?: ProductType, format: PdfEditorialFormat = 'a4'): ProductLayoutProfile {
+  const base = getProductLayoutProfile(productType);
+  if (format === 'a4') return base;
+  const typography = base.typography ?? PDF_TYPOGRAPHY;
+  return {
+    ...base,
+    defaultOrientation: 'portrait',
+    allowAutoLandscapeTables: false,
+    marginMm: 10,
+    bodyFontSizePt: 12,
+    lineHeightMultiplier: 1.45,
+    pageBreakBeforeMajorSections: false,
+    typography: {
+      ...typography,
+      paragraph: { ...typography.paragraph, alignment: 'left' },
+      cover: { ...typography.cover, imageTitlePt: 18, textTitlePt: 21, imageTitleLineMm: 8, textTitleLineMm: 9, imageNichePt: 10, textNichePt: 10 },
+      heading: { ...typography.heading, sizePt: { 1: 19, 2: 16, 3: 13, 4: 12, 5: 11.5, 6: 11 }, majorBeforeMm: 3 },
+      list: { ...typography.list, nestingMm: 4 },
+      table: { ...typography.table, sizePt: 10, denseSizePt: 10, cellHorizontalMm: 1.5, cellVerticalMm: 1.5 },
+      toc: { ...typography.toc, majorPt: 12, minorPt: 11, majorRowMm: 7, minorRowMm: 6 },
+    },
+  };
 }

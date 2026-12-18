@@ -15,7 +15,7 @@ import {
   type InlineNode,
   type ListItemNode,
 } from './documentIr';
-import { getProductLayoutProfile, PDF_TYPOGRAPHY, type ProductLayoutProfile } from './documentLayout';
+import { getPdfLayoutProfile, MOBILE_PAGE_MM, PDF_TYPOGRAPHY, type PdfEditorialFormat, type ProductLayoutProfile } from './documentLayout';
 import {
   applyPdfFontStyle,
   registerPdfEditorialFonts,
@@ -29,6 +29,7 @@ export interface PdfExportOptions {
   brandName: string;
   niche?: string;
   watermark?: string;
+  format?: PdfEditorialFormat;
 }
 
 export interface PdfBuildResult {
@@ -512,6 +513,7 @@ export async function generateProductPdf({
   brandName,
   niche,
   watermark = '',
+  format = 'a4',
 }: PdfExportOptions): Promise<PdfBuildResult> {
   try {
     await ensurePdfFontsLoaded();
@@ -519,7 +521,9 @@ export async function generateProductPdf({
     console.warn('Gagal memuat font PDF kustom. Ekspor akan menggunakan font bawaan jika font kustom belum siap.', error);
   }
 
-  const profile: ProductLayoutProfile = getProductLayoutProfile(product.type);
+  const profile: ProductLayoutProfile = getPdfLayoutProfile(product.type, format);
+  const mobile = format === 'mobile';
+  const pageFormat = mobile ? MOBILE_PAGE_MM : 'a4';
   const docModel = parseDocument(product.content, {
     fallbackTitle: product.title,
     productType: product.type,
@@ -528,7 +532,7 @@ export async function generateProductPdf({
   const pdf = new jsPDF({
     orientation: profile.defaultOrientation,
     unit: 'mm',
-    format: 'a4',
+    format: pageFormat,
     compress: true,
   });
   const fontsReady = registerPdfFonts(pdf);
@@ -559,8 +563,8 @@ export async function generateProductPdf({
   const typography = profile.typography ?? PDF_TYPOGRAPHY;
   const margin = profile.marginMm;
   const footerReserveMm = 14;
-  const headerTopMm = 12;
-  const contentTopMm = margin + 4;
+  const headerTopMm = mobile ? 8 : 12;
+  const contentTopMm = mobile ? 18 : margin + 4;
 
   const getPageMetrics = () => {
     const pageWidth = pdf.internal.pageSize.getWidth();
@@ -582,16 +586,27 @@ export async function generateProductPdf({
     profile.hasDedicatedCover ||
     (profile.includeCoverOnlyWhenImagePresent && Boolean(decodedCover));
 
+  const fitSingleLine = (text: string, maxWidth: number) => {
+    if (pdf.getTextWidth(text) <= maxWidth) return text;
+    let end = text.length;
+    while (end > 0 && pdf.getTextWidth(text.slice(0, end) + '…') > maxWidth) end--;
+    return text.slice(0, end) + '…';
+  };
+
   const drawRunningHeader = () => {
     const { pageWidth } = getPageMetrics();
     applyPdfFontStyle(pdf, fontsReady, {});
     pdf.setFontSize(typography.supporting.footerPt);
     setTextColor(pdf, COLORS.subtle);
     const headerLeft = displayBrand ? `${displayBrand} · ${profile.label}` : profile.label;
-    pdf.text(headerLeft, margin, headerTopMm);
-    const shortTitle =
-      displayTitle.length > 52 ? `${displayTitle.slice(0, 49)}...` : displayTitle;
-    pdf.text(shortTitle, pageWidth - margin, headerTopMm, { align: 'right' });
+    const available = pageWidth - margin * 2;
+    if (mobile) {
+      pdf.text(fitSingleLine(displayBrand || profile.label, available), margin, headerTopMm);
+    } else {
+      const half = (available - 6) / 2;
+      pdf.text(fitSingleLine(headerLeft, half), margin, headerTopMm);
+      pdf.text(fitSingleLine(displayTitle, half), pageWidth - margin, headerTopMm, { align: 'right' });
+    }
     setDrawColor(pdf, COLORS.border);
     pdf.setLineWidth(0.25);
     pdf.line(margin, headerTopMm + 2.5, pageWidth - margin, headerTopMm + 2.5);
@@ -602,7 +617,7 @@ export async function generateProductPdf({
   let pageHasBodyContent = false;
 
   const startNewPage = (orientation: 'portrait' | 'landscape' = 'portrait') => {
-    pdf.addPage('a4', orientation);
+    pdf.addPage(pageFormat, orientation);
     currentPageOrientation = orientation;
     drawRunningHeader();
     y = contentTopMm;
@@ -627,7 +642,7 @@ export async function generateProductPdf({
       pdf.rect(0, 0, pageWidth, pageHeight, 'F');
 
       const maxImgW = pageWidth - margin * 2;
-      const maxImgH = pageHeight * 0.56;
+      const maxImgH = pageHeight * (mobile ? 0.32 : 0.56);
       const aspect = decodedCover.width / decodedCover.height;
       let drawW = maxImgW;
       let drawH = drawW / aspect;
@@ -636,7 +651,7 @@ export async function generateProductPdf({
         drawW = drawH * aspect;
       }
       const imgX = (pageWidth - drawW) / 2;
-      const imgY = 26;
+      const imgY = mobile ? 14 : 26;
 
       try {
         pdf.addImage(decodedCover.dataUrl, decodedCover.format, imgX, imgY, drawW, drawH, undefined, 'FAST');
@@ -644,7 +659,7 @@ export async function generateProductPdf({
         // Ignore broken image gracefully
       }
 
-      const titleAreaY = imgY + drawH + 16;
+      const titleAreaY = imgY + drawH + (mobile ? 10 : 16);
       setFillColor(pdf, COLORS.accent);
       pdf.rect(margin, titleAreaY - 5, 24, 1.2, 'F');
 
@@ -711,7 +726,7 @@ export async function generateProductPdf({
     // Reserve TOC page if applicable
     const h2Count = bodyBlocks.filter((b) => b.type === 'heading' && b.depth === 2).length;
     if (profile.hasTableOfContents && h2Count >= 2) {
-      pdf.addPage('a4', 'portrait');
+      pdf.addPage(pageFormat, 'portrait');
       tocPageNumber = pdf.getCurrentPageInfo().pageNumber;
       drawRunningHeader();
     }
@@ -773,14 +788,14 @@ export async function generateProductPdf({
     startNumber: number,
     nestingLevel: number
   ) => {
-    const indentMm = nestingLevel * typography.list.nestingMm;
+    const indentMm = Math.min(nestingLevel * typography.list.nestingMm, Math.max(0, getPageMetrics().usableWidth - 45));
     const markerWidthMm = ordered ? typography.list.orderedMarkerMm : typography.list.bulletMarkerMm;
 
     for (let idx = 0; idx < items.length; idx++) {
       const item = items[idx];
       const { usableWidth, bottomLimit } = getPageMetrics();
       const textX = margin + indentMm + markerWidthMm;
-      const textWidth = Math.max(40, usableWidth - indentMm - markerWidthMm);
+      const textWidth = usableWidth - indentMm - markerWidthMm;
 
       // Measure first paragraph for orphan/split prevention
       const firstChild = item.children[0];
@@ -1057,7 +1072,9 @@ export async function generateProductPdf({
         const minFollowMm = estimateFollowHeight(nextBlock);
 
         // Orphan heading prevention
-        if (y + headingHeight + minFollowMm > bottomLimit && pageHasBodyContent) {
+        const before = y > contentTopMm + 1 ? (block.depth <= 2 ? typography.heading.majorBeforeMm : typography.heading.minorBeforeMm) : 0;
+        const after = block.depth <= 2 ? typography.heading.majorAfterMm : typography.heading.minorAfterMm;
+        if (y + before + headingHeight + after + minFollowMm > bottomLimit && pageHasBodyContent) {
           startNewPage(currentPageOrientation);
         }
 
@@ -1160,9 +1177,18 @@ export async function generateProductPdf({
           }
         });
 
+        // Mobile wide tables become vertical label/value records without discarding any cell.
+        const stacked = mobile && colCount >= 3;
+        const tableHeaders = stacked ? ['Field', 'Isi'] : headRow;
+        const tableRows = stacked
+          ? bodyRows.flatMap((row, rowIndex) => [
+              [`#${rowIndex + 1}`, ''],
+              ...headRow.map((label, index) => [label, row[index] ?? '']),
+            ])
+          : bodyRows;
         autoTable(pdf, {
-          head: [headRow],
-          body: bodyRows,
+          head: [tableHeaders],
+          body: tableRows,
           startY: y,
           margin: {
             top: contentTopMm,
@@ -1196,7 +1222,7 @@ export async function generateProductPdf({
           alternateRowStyles: profile.inkLightChecklist
             ? { fillColor: [252, 251, 249] }
             : { fillColor: [250, 248, 244] },
-          columnStyles,
+          columnStyles: stacked ? { 0: { cellWidth: activeMetrics.usableWidth * 0.38, fontStyle: 'bold' }, 1: { cellWidth: activeMetrics.usableWidth * 0.62 } } : columnStyles,
           didDrawPage: () => {
             drawRunningHeader();
           },
@@ -1341,58 +1367,66 @@ export async function generateProductPdf({
     renderSingleBlock(renderBlocks[i], renderBlocks[i + 1], true);
   }
 
-  // 2. Populate reserved Table of Contents page with verified actual page numbers
+  // Build all TOC pages after body pagination, then insert continuation pages before body.
   if (tocPageNumber !== null) {
     pdf.setPage(tocPageNumber);
     const { usableWidth, bottomLimit } = getPageMetrics();
-    let tocY = contentTopMm + 2;
-
-    applyPdfFontStyle(pdf, fontsReady, { bold: true, serif: editorialFontsReady });
-    pdf.setFontSize(typography.toc.titlePt);
-    setTextColor(pdf, COLORS.ink);
-    pdf.text('Daftar Isi', margin, tocY);
-    tocY += typography.toc.titleAfterMm;
-    setDrawColor(pdf, COLORS.accent);
-    pdf.setLineWidth(0.6);
-    pdf.line(margin, tocY, margin + 28, tocY);
-    tocY += typography.toc.ruleAfterMm;
-
-    const h2Entries = recordedToc.filter((entry) => entry.depth === 2);
-    const entriesToShow =
-      recordedToc.length <= 22 ? recordedToc : h2Entries.slice(0, 26);
-
-    for (const entry of entriesToShow) {
-      if (tocY > bottomLimit) break;
-      const indent = entry.depth === 3 ? 6 : 0;
+    const firstY = contentTopMm + 2 + typography.toc.titleAfterMm + typography.toc.ruleAfterMm;
+    const tocPages: Array<Array<{ entry: RenderedTocItem; line: string; y: number; last: boolean }>> = [[]];
+    let tocY = firstY;
+    for (const entry of recordedToc) {
+      const indent = entry.depth === 3 ? (mobile ? 4 : 6) : 0;
       const fontPt = entry.depth === 2 ? typography.toc.majorPt : typography.toc.minorPt;
       applyPdfFontStyle(pdf, fontsReady, { bold: entry.depth === 2 });
       pdf.setFontSize(fontPt);
-      setTextColor(pdf, entry.depth === 2 ? COLORS.ink : COLORS.muted);
-
-      const pageStr = String(entry.pageNumber);
-      const maxLabelW = usableWidth - indent - 18;
-      let label = entry.text;
-      while (label.length > 5 && pdf.getTextWidth(label) > maxLabelW) {
-        label = `${label.slice(0, -4)}...`;
-      }
-
-      pdf.text(label, margin + indent, tocY);
-      const labelW = pdf.getTextWidth(label);
-      const pageNumW = pdf.getTextWidth(pageStr);
-      const dotsStart = margin + indent + labelW + 2;
-      const dotsEnd = margin + usableWidth - pageNumW - 2;
-      if (dotsEnd > dotsStart + 4) {
-        setDrawColor(pdf, COLORS.border);
-        pdf.setLineWidth(0.2);
-        for (let dotX = dotsStart; dotX < dotsEnd; dotX += 2.2) {
-          pdf.line(dotX, tocY - 0.3, dotX + 0.6, tocY - 0.3);
+      const lines: string[] = pdf.splitTextToSize(entry.text, usableWidth - indent - 18);
+      const lineHeight = ptToMm(fontPt) * 1.4;
+      for (let i = 0; i < lines.length; i++) {
+        if (tocY + lineHeight > bottomLimit) {
+          tocPages.push([]);
+          tocY = firstY;
         }
+        const last = i === lines.length - 1;
+        tocPages[tocPages.length - 1].push({ entry, line: lines[i], y: tocY, last });
+        tocY += last ? Math.max(lineHeight, entry.depth === 2 ? typography.toc.majorRowMm : typography.toc.minorRowMm) : lineHeight;
       }
-
-      applyPdfFontStyle(pdf, fontsReady, { bold: entry.depth === 2 });
-      pdf.text(pageStr, margin + usableWidth, tocY, { align: 'right' });
-      tocY += entry.depth === 2 ? typography.toc.majorRowMm : typography.toc.minorRowMm;
     }
+    const extraPages = tocPages.length - 1;
+    for (let i = 1; i <= extraPages; i++) {
+      pdf.addPage(pageFormat, 'portrait');
+      pdf.movePage(pdf.getNumberOfPages(), tocPageNumber + i);
+    }
+    tocPages.forEach((rows, index) => {
+      pdf.setPage(tocPageNumber! + index);
+      if (index > 0) drawRunningHeader();
+      applyPdfFontStyle(pdf, fontsReady, { bold: true, serif: editorialFontsReady });
+      pdf.setFontSize(typography.toc.titlePt);
+      setTextColor(pdf, COLORS.ink);
+      pdf.text('Daftar Isi', margin, contentTopMm + 2);
+      setDrawColor(pdf, COLORS.accent);
+      pdf.setLineWidth(0.6);
+      const ruleY = contentTopMm + 2 + typography.toc.titleAfterMm;
+      pdf.line(margin, ruleY, margin + 28, ruleY);
+      for (const { entry, line, y: rowY, last } of rows) {
+        const indent = entry.depth === 3 ? (mobile ? 4 : 6) : 0;
+        applyPdfFontStyle(pdf, fontsReady, { bold: entry.depth === 2 });
+        pdf.setFontSize(entry.depth === 2 ? typography.toc.majorPt : typography.toc.minorPt);
+        setTextColor(pdf, entry.depth === 2 ? COLORS.ink : COLORS.muted);
+        pdf.text(line, margin + indent, rowY);
+        if (last) {
+          const pageStr = String(entry.pageNumber + extraPages);
+          const dotsStart = margin + indent + pdf.getTextWidth(line) + 2;
+          const dotsEnd = margin + usableWidth - pdf.getTextWidth(pageStr) - 2;
+          setDrawColor(pdf, COLORS.border);
+          pdf.setLineWidth(0.2);
+          for (let dotX = dotsStart; dotX + 0.6 < dotsEnd; dotX += 2.2) {
+            pdf.line(dotX, rowY - 0.3, dotX + 0.6, rowY - 0.3);
+          }
+          pdf.text(pageStr, margin + usableWidth, rowY, { align: 'right' });
+        }
+        pdf.link(margin + indent, rowY - 4, usableWidth - indent, 5, { pageNumber: entry.pageNumber + extraPages });
+      }
+    });
   }
 
   // 3. Final pass: Add page numbers & optional user watermark across all non-cover pages
@@ -1412,9 +1446,9 @@ export async function generateProductPdf({
     setTextColor(pdf, COLORS.subtle);
 
     if (userWatermark) {
-      pdf.text(userWatermark, margin, footerY);
+      pdf.text(fitSingleLine(userWatermark, (pageWidth - margin * 2) * 0.55), margin, footerY);
     } else if (displayBrand) {
-      pdf.text(displayBrand, margin, footerY);
+      pdf.text(fitSingleLine(displayBrand, (pageWidth - margin * 2) * 0.55), margin, footerY);
     }
 
     pdf.text(`Halaman ${p} dari ${totalPages}`, pageWidth - margin, footerY, { align: 'right' });
@@ -1422,7 +1456,8 @@ export async function generateProductPdf({
 
   const arrayBuffer = pdf.output('arraybuffer');
   const bytes = new Uint8Array(arrayBuffer);
-  const filename = sanitizeExportFilename(displayTitle, 'pdf');
+  const a4Filename = sanitizeExportFilename(displayTitle, 'pdf');
+  const filename = mobile ? a4Filename.replace(/\.pdf$/i, '_HP.pdf') : a4Filename;
 
   return {
     pdf,
@@ -1447,7 +1482,7 @@ export function createProductPdfArtifactLoader(render = generateProductPdf) {
     const snapshot = { ...options, product: { ...options.product } };
     const { product, brandName, niche, watermark } = snapshot;
     const inputs = [product.id, product.type, product.title, product.content, product.coverImage,
-      brandName, niche, watermark];
+      brandName, niche, watermark, snapshot.format ?? 'a4'];
     const previous = cached;
     if (previous && inputs.every((input, index) => input === previous.inputs[index])) return previous.result;
     const result = render(snapshot).then(({ bytes, filename, pageCount }) => ({
