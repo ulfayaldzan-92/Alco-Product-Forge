@@ -1,3 +1,4 @@
+import { EditorialQualityPanel } from './EditorialQualityPanel';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -321,6 +322,7 @@ export const ProductLibrary: React.FC<ProductLibraryProps> = ({
                   </div>
                 </div>
 
+                {selectedProduct.type === "ebook" && <EditorialQualityPanel key={selectedProduct.id} product={selectedProduct} brand={activeProject.brandIntelligence} disabled={exportingLibrary}/>}
                 {/* Operations */}
                 <div className="flex flex-wrap gap-2">
                   <button

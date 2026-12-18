@@ -1118,3 +1118,45 @@ test('custom editorial accent appears in actual A4 and mobile PDF cover', async 
     assert.equal(product.content,original);
   }
 });
+
+test('Editorial QC inspects actual A4 and HP, rejects failures and invalidates review', async () => {
+  const {runEditorialQC,approveEditorialReport,isEditorialReportCurrent,inspectPdfResult}=require('../src/lib/editorialQuality.ts');
+  const product={id:'qc',projectId:'p',title:'Judul',type:'ebook',content:'# Judul\n\n## Bab 1\n\n'+'Materi lengkap untuk pembaca. '.repeat(20)+'\n\n## Bab 2\n\n'+'Pembahasan berikutnya. '.repeat(20),createdAt:1,coverImage:null,audioUrl:null,videoUrl:null,marketingKit:null,illustrations:[]};
+  const brand={brand_name:'bundapintar.id',niche:'Parenting'};
+  const {report,artifacts}=await runEditorialQC(product,brand);
+  assert.equal(report.status,'REVIEW',JSON.stringify(report));
+  assert.equal(report.formats.length,2);
+  assert.ok(artifacts.a4.bytes.length>0 && artifacts.mobile.bytes.length>0);
+  assert.throws(()=>approveEditorialReport(report,undefined),/konfirmasi/i);
+  const approved=approveEditorialReport(report,report.key);
+  assert.equal(await isEditorialReportCurrent(approved,product,brand),true);
+  assert.equal(await isEditorialReportCurrent(approved,{...product,content:product.content+'changed'},brand),false);
+  assert.equal(await isEditorialReportCurrent(approved,product,{...brand,niche:'Changed'}),false);
+  const actual=await generateProductPdf({product,brandName:brand.brand_name,format:'a4'});
+  const corrupt=inspectPdfResult('a4',{...actual,bytes:Uint8Array.of(1,2,3)});
+  assert.equal(corrupt.status,'FAIL');
+  assert.ok(corrupt.findings.some(f=>f.code==='PDF_CONTAINER'));
+  const wrong=inspectPdfResult('mobile',actual);
+  assert.equal(wrong.status,'FAIL');
+  const blank=inspectPdfResult('a4',{...actual,editorialDiagnostics:{...actual.editorialDiagnostics,pages:actual.editorialDiagnostics.pages.map((p,i)=>i===1?{...p,hasBody:false}:p)}});
+  assert.ok(blank.findings.some(f=>f.code==='EMPTY_PAGE'));
+  assert.throws(()=>approveEditorialReport({...report,formats:[corrupt,report.formats[1]]},report.key),/gagal QC/i);
+});
+
+test('Editorial QC production confirmation requires current reviewed ebook; non-ebook path remains unchanged', async () => {
+  const {confirmResult}=require('../src/lib/productionWorkspace.ts');
+  const {editorialQCKey,isEditorialReportCurrent}=require('../src/lib/editorialQuality.ts');
+  const brand={brand_name:'bundapintar.id',niche:'Parenting'};
+  const project={id:'project-qc',brandIntelligence:brand};
+  const product={id:'production-qc',projectId:project.id,title:'Ebook',type:'ebook',content:'# Ebook\n\n## Bab 1\n\n'+'Materi lengkap untuk pembaca. '.repeat(30)+'\n\n## Bab 2\n\n'+'Pembahasan berikutnya. '.repeat(30),createdAt:1,coverImage:null,audioUrl:null,videoUrl:null,marketingKit:null,illustrations:[]};
+  const item={fulfillment:'produce_apf',productType:'ebook',reservedProductId:product.id,status:'needs_review'};
+  await assert.rejects(confirmResult(project,item,[product]),/Editorial QC/);
+  const key=await editorialQCKey(product,brand);
+  const approved=await confirmResult(project,item,[product],undefined,key);
+  assert.equal(approved.status,'ready');
+  assert.equal(await isEditorialReportCurrent(approved.editorialQC,product,brand),true);
+  await assert.rejects(confirmResult(project,approved,[{...product,content:product.content+' revised'}],undefined,key),/Editorial QC/);
+  const external=await confirmResult(project,{fulfillment:'external',status:'needs_review',externalNote:'Bukti tersedia'},[]);
+  assert.equal(external.status,'ready');
+  assert.equal(external.editorialQC,undefined);
+});

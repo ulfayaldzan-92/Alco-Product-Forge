@@ -798,7 +798,7 @@ export default function App() {
     return { productId: nextWork.reservedProductId };
   };
 
-  const confirmProductionItemReady = async (itemId: string) => {
+  const confirmProductionItemReady = async (itemId: string, reviewKey?: string) => {
     invariant(activeProject?.productionWorkspace, 'Workspace produksi tidak tersedia.');
     const projectId = activeProject.id;
     const revisionId = activeProject.productionWorkspace.active;
@@ -808,7 +808,7 @@ export default function App() {
       const revision = row.productionWorkspace.revisions[revisionId];
       const currentWork = revision.items[itemId];
       const itemMeta = revision.envelope.payload.items.find(item => item.itemId === itemId);
-      const confirmed = await confirmResult(row, currentWork, snapshot.products, itemMeta);
+      const confirmed = await confirmResult(row, currentWork, snapshot.products, itemMeta, reviewKey);
       return {
         ...snapshot,
         projects: snapshot.projects.map(x =>

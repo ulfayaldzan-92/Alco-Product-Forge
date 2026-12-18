@@ -1,3 +1,4 @@
+import { isEditorialReportCurrent } from './editorialQuality';
 import { productForItem, resultFingerprint, type WorkRevision } from "./productionWorkspace";
 import { evaluateItemQuality } from "./productionQuality";
 import { ACS, APF, fingerprint, invariant, validateReport, version, wrap,
@@ -68,7 +69,7 @@ export async function prepareReport(project: Project, products: Product[], packa
       allWorkItems: revision.items,
     });
     const product = productForItem(project.id, work, products);
-    if (!assessment.readyAllowed || (work.fulfillment !== "external" && !product) || await resultFingerprint(work, product) !== work.resultFingerprint) {
+    if (!assessment.readyAllowed || (work.fulfillment !== "external" && !product) || await resultFingerprint(work, product) !== work.resultFingerprint || (product?.type === "ebook" && !await isEditorialReportCurrent(work.editorialQC,product,project.brandIntelligence))) {
       return { ...base, status: "needs_review" };
     }
     if (!product) return { ...base, resultRevisionId: work.resultRevisionId, externalNote: work.externalNote };

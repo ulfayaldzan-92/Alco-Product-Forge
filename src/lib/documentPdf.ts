@@ -41,6 +41,7 @@ export interface PdfBuildResult {
   filename: string;
   pageCount: number;
   tocEntriesCount: number;
+  editorialDiagnostics?: { pages: {page:number;width:number;height:number;hasBody:boolean}[]; bodyFontReady:boolean; headingFontReady:boolean; imageFallbacks:number };
 }
 
 interface InlineRunToken {
@@ -734,6 +735,9 @@ export async function generateProductPdf({
     return text.slice(0, end) + '…';
   };
 
+  const pageStreams = (pdf.internal as unknown as {pages:string[][]}).pages;
+  const headerEnds = new WeakMap<string[],number>();
+  let imageFallbacks = product.coverImage && !decodedCover ? 1 : 0;
   const drawRunningHeader = () => {
     const { pageWidth } = getPageMetrics();
     applyPdfFontStyle(pdf, fontsReady, {});
@@ -751,6 +755,8 @@ export async function generateProductPdf({
     setDrawColor(pdf, COLORS.border);
     pdf.setLineWidth(0.25);
     pdf.line(margin, headerTopMm + 2.5, pageWidth - margin, headerTopMm + 2.5);
+    const stream=pageStreams[pdf.getCurrentPageInfo().pageNumber];
+    headerEnds.set(stream,stream.length);
   };
 
   let currentPageOrientation: 'portrait' | 'landscape' = profile.defaultOrientation;
@@ -798,7 +804,7 @@ export async function generateProductPdf({
         try {
           pdf.addImage(decodedCover.dataUrl, decodedCover.format, (pageWidth - drawW) / 2, imgY, drawW, drawH, undefined, 'FAST');
           titleY = imgY + drawH + (mobile ? 9 : 14);
-        } catch { /* text cover remains usable */ }
+        } catch { imageFallbacks++; /* text cover remains usable */ }
       }
       const width = pageWidth - margin * 2;
       const bottom = pageHeight - margin - 13;
@@ -1662,7 +1668,7 @@ export async function generateProductPdf({
           }
           y += typography.supporting.captionAfterMm;
         };
-        if (!decoded) { drawCaption('[Ilustrasi: ' + (caption || 'Gambar') + ']', false); break; }
+        if (!decoded) { imageFallbacks++; drawCaption('[Ilustrasi: ' + (caption || 'Gambar') + ']', false); break; }
         const aspect = decoded.width / decoded.height;
         const maxW = Math.min(usableWidth, 145);
         const drawW = Math.min(maxW, 95 * aspect);
@@ -1678,7 +1684,7 @@ export async function generateProductPdf({
           y += drawH + typography.supporting.imageAfterMm;
           pageHasBodyContent = true;
           if (caption) drawCaption(caption, true);
-        } catch { drawCaption('[Ilustrasi: ' + (caption || 'Gambar') + ']', false); }
+        } catch { imageFallbacks++; drawCaption('[Ilustrasi: ' + (caption || 'Gambar') + ']', false); }
         break;
       }
 
@@ -1804,6 +1810,14 @@ export async function generateProductPdf({
 
   // 3. Final pass: Add page numbers & optional user watermark across all non-cover pages
   const totalPages = pdf.getNumberOfPages();
+  // Inspect actual pre-footer page operators, excluding running headers. TOC movement preserves stream identity.
+  const diagnosticsPages = Array.from({length:totalPages},(_,i)=>{
+    const page=i+1; pdf.setPage(page);
+    const stream=pageStreams[page];
+    const body=stream.slice(headerEnds.get(stream)??0).join("\n");
+    const hasBody=/(?:\bTj|\bTJ|\bDo|(?:^|\n)(?:S|s|f|f\*|B|B\*)\s*(?:\n|$))/.test(body);
+    return {page,width:pdf.internal.pageSize.getWidth(),height:pdf.internal.pageSize.getHeight(),hasBody};
+  });
   for (let p = 1; p <= totalPages; p++) {
     if (coverPageNumber === p) continue;
     pdf.setPage(p);
@@ -1848,6 +1862,7 @@ export async function generateProductPdf({
     filename,
     pageCount: totalPages,
     tocEntriesCount: recordedToc.length,
+    editorialDiagnostics: {pages:diagnosticsPages,bodyFontReady:fontsReady,headingFontReady:editorialFontsReady,imageFallbacks},
   };
 }
 

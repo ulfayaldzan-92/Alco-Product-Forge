@@ -1,3 +1,4 @@
+import { runEditorialQC, approveEditorialReport, editorialQCKey, type EditorialQCReport } from './editorialQuality';
 import { readOfferHandoff } from "./offerHandoff";
 import { canonical, fingerprint, invariant, productTypes, readPlan, sha,
   type Envelope, type Fulfillment, type Item, type ItemStatus, type Plan, type ProductionType } from "./productionWire";
@@ -9,7 +10,7 @@ import type { SavedReport } from "./productionReport";
 export type CommitProduction = (prepare: (snapshot: ForgeBackup) => ForgeBackup | Promise<ForgeBackup>) => Promise<ForgeBackup>;
 export type Decision = { fulfillment: Fulfillment; productType?: ProductionType; productId?: string; externalNote?: string };
 export type WorkItem = Decision & {
-  status: ItemStatus; reservedProductId?: string; resultRevisionId?: string; resultFingerprint?: string;
+  status: ItemStatus; reservedProductId?: string; resultRevisionId?: string; resultFingerprint?: string; editorialQC?: EditorialQCReport;
 };
 export type WorkRevision = {
   envelope: Envelope<Plan>; checksum: string; items: Record<string, WorkItem>;
@@ -155,7 +156,7 @@ export function startProduction(item: WorkItem) {
 export function startReplacement(item: WorkItem) {
   invariant(item.fulfillment === "produce_apf" && item.status === "needs_review" && item.reservedProductId,
     "Produksi pengganti hanya tersedia untuk hasil APF yang perlu direview.");
-  const { productId, reservedProductId, resultRevisionId, resultFingerprint, ...decision } = item;
+  const { productId, reservedProductId, resultRevisionId, resultFingerprint, editorialQC, ...decision } = item;
   return startProduction(decision);
 }
 
@@ -177,6 +178,7 @@ export async function confirmResult(
   item: WorkItem,
   products: Product[],
   itemMeta?: Pick<Item, "itemId" | "title">,
+  reviewKey?: string,
 ) {
   const activeRevision = project.productionWorkspace
     ? project.productionWorkspace.revisions[project.productionWorkspace.active]
@@ -204,7 +206,9 @@ export async function confirmResult(
 
   const product = productForItem(project.id, item, products);
   invariant(item.fulfillment === "external" ? item.externalNote?.trim() : product, "Hasil aktual belum tersimpan atau bukti eksternal belum tersedia.");
+  if (product?.type === 'ebook') invariant(reviewKey && reviewKey===await editorialQCKey(product,project.brandIntelligence),'Jalankan Editorial QC dan konfirmasi kedua PDF terbaru terlebih dahulu.');
+  const editorialQC = product?.type === "ebook" ? approveEditorialReport((await runEditorialQC(product,project.brandIntelligence)).report,reviewKey) : undefined;
   const hash = await resultFingerprint(item, product);
-  return { ...item, status: "ready" as const, ...(product ? { productId: product.id } : {}),
-    resultFingerprint: hash, resultRevisionId: item.resultFingerprint === hash && item.resultRevisionId ? item.resultRevisionId : crypto.randomUUID() };
+  return { ...item, editorialQC, status: "ready" as const, ...(product ? { productId: product.id } : {}),
+    resultFingerprint: hash, resultRevisionId: item.resultFingerprint === hash && item.resultRevisionId && (product?.type !== 'ebook' || item.editorialQC?.key === editorialQC?.key) ? item.resultRevisionId : crypto.randomUUID() };
 }
