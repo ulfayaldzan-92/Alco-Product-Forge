@@ -1375,3 +1375,33 @@ test('V3 detects connector junctions, labelled ASCII frames and trees',async()=>
  const fence=String.fromCharCode(96).repeat(3);const content=[boxed,framed,tree,acronym].map(d=>fence+'text\n'+d+'\n'+fence).join('\n\n');
  for(const format of ['a4','mobile']){const result=await generateProductPdf({product:makeProduct({type:'ebook',title:'Struktur',content}),format});const all=extractFixturePdfPages(result.bytes).join(' ');for(const word of ['AlphaUnik','BetaUnik','Skenario A','Skenario B','CabangAlpha','AkhirAlpha','CabangBeta','AkhirBeta','Gamma'])assert.ok(all.includes(word),format+' '+word);assert.equal(result.editorialDiagnostics.diagramFallbacks,0);}
 });
+
+
+test('V4 unbracketed titles, ASCII stage boxes and independent arrow lanes reflow in A4 and HP',async()=>{
+ const {parseStructuredVisual}=require('../src/lib/documentPdf.ts');
+ const box=(title,...details)=>['\u250c'+ '\u2500'.repeat(58)+'\u2510',...([title,...details].map(t=>'\u2502 '+t+' \u2502')),'\u2514'+'\u2500'.repeat(58)+'\u2518'].join('\n');
+ const chain=['PERKEMBANGAN JAM BIOLOGIS BAYI',box('Usia 0 - 8 Minggu','\u2022 Jam biologis BELUM terbentuk','\u2022 Produksi Melatonin & Kartisol belum teratur','\u2022 Tidur didorong penuh oleh rasa lapar & lelah fisik'),'\u2502','\u25bc',box('Usia 9 - 16 Minggu (3-4 Bulan)','\u2022 Kelenjar pineal mulai memproduksi Melatonin mandiri','\u2022 Ritme Sirkadian mulai terbentuk','\u2022 Responsif terhadap ritme Terang (siang) & Gelap (malam)'),'\u2502','\u25bc',box('Usia 5 - 12 Bulan','\u2022 Ritme biologis makin matang & stabil','\u2022 Arsitektur tidur makin menyerupai orang dewasa')].join('\n');
+ const fatigue=['TIGA TAHAPAN SINYAL KELELAHAN BAYI',box('1. SINYAL AWAL (The Golden Window - Rebah sekarang!)','\u2022 Tatapan mata kosong / berpaling dari mainan'),'\u2502','\u25bc',box('2. SINYAL MENENGAH (Waktu Mendesak - Siapkan Tidur)','\u2022 Menguap berulang kali'),'\u2502','\u25bc',box('3. SINYAL TERLAMBAT (Overtired Meltdown - Badai Kortisol)','\u2022 Menangis melengking, menolak disusui tapi butuh nipple')].join('\n');
+ const lane=['Kamar Sunyi Senyap + Suara Tiba-tiba (Pintu/Klakson) \u2500\u2500\u25ba Lonjakan Otak \u2500\u2500\u25ba Bayi Terbangun Kaget','Kamar dengan White Noise + Suara Tiba-tiba         \u2500\u2500\u25ba Teredam Smooth \u2500\u2500\u25ba Bayi Tetap Lelelap'].join('\n');
+ const border='+------------------------------+';
+ const ascii=[border,'| STRATEGI TIGA FASE |',border,'| FASE 1: Alpha |','| -> DetailAlpha |',border,' |',' v',border,'| FASE 2: Beta |','| -> DetailBeta |',border,' |',' v',border,'| FASE 3: Gamma |','| -> DetailGamma |',border].join('\n');
+ const compare=['[Pilihan A] \u2500\u2500\u25ba AkhirAlpha',' VS','[Pilihan B] \u2500\u2500\u25ba AkhirBeta'].join('\n');
+ assert.equal(parseStructuredVisual(chain)?.title,'PERKEMBANGAN JAM BIOLOGIS BAYI');assert.equal(parseStructuredVisual(chain)?.nodes.length,3);
+ assert.equal(parseStructuredVisual(fatigue)?.nodes.length,3);
+ const lanes=parseStructuredVisual(lane);assert.equal(lanes?.nodes.length,2);assert.equal(lanes?.nodes[1].edgeBefore,'none');assert.deepEqual(lanes?.nodes[0].grouped.map(n=>n.title),['Kamar Sunyi Senyap + Suara Tiba-tiba (Pintu/Klakson)','Lonjakan Otak','Bayi Terbangun Kaget']);
+ assert.equal(parseStructuredVisual(ascii)?.title,'STRATEGI TIGA FASE');assert.equal(parseStructuredVisual(ascii)?.nodes.length,3);
+ assert.equal(parseStructuredVisual(compare)?.nodes[1].title,'VS');assert.equal(parseStructuredVisual('A --> B --> C\nD --> E'),undefined);
+ const fence=String.fromCharCode(96).repeat(3);
+ const content='## Bab 1\n\n'+[chain,fatigue,lane,ascii,compare].map(d=>fence+'text\n'+d+'\n'+fence).join('\n\n');
+ const product=makeProduct({type:'ebook',title:'Editorial lintas ebook',content});
+ for(const format of ['a4','mobile']){
+   const result=await generateProductPdf({product,brandName:'bundapintar.id',format});
+   const pages=extractFixturePdfPages(result.bytes), all=pages.join(' ');
+   for(const word of ['PERKEMBANGAN JAM BIOLOGIS BAYI','Jam biologis BELUM terbentuk','Arsitektur tidur makin menyerupai orang dewasa','TIGA TAHAPAN SINYAL KELELAHAN BAYI','Tatapan mata kosong','Bayi Terbangun Kaget','Bayi Tetap Lelelap','DetailAlpha','DetailBeta','DetailGamma','AkhirAlpha','AkhirBeta'])assert.ok(all.includes(word),format+' missing '+word);
+   assert.equal(result.editorialDiagnostics.diagramFallbacks,0);assert.equal(product.content,content);
+   assert.ok(pages.some(page=>page.includes('PERKEMBANGAN JAM BIOLOGIS BAYI')&&page.includes('Usia 0 - 8 Minggu')),format+' orphaned title');
+   assert.ok(pages.some(page=>page.includes('Bab 1')&&page.includes('Usia 0 - 8 Minggu')),format+' chapter left alone before diagram');
+   assert.ok(pages.some(page=>page.includes('Bayi Terbangun Kaget')&&page.includes('Lonjakan Otak')),format+' split scenario');
+   if(process.env.APF_EDITORIAL_FIXTURE_DIR)require('node:fs').writeFileSync(require('node:path').join(process.env.APF_EDITORIAL_FIXTURE_DIR,'structured-v4-'+format+'.pdf'),result.bytes);
+ }
+});

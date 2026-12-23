@@ -606,8 +606,10 @@ function parseVerticalVisual(lines:string[]):StructuredFlow|undefined {
 function parseBoxedVertical(lines:string[]):StructuredFlow|undefined {
   const nodes:FlowNode[]=[];
   let title:string|undefined, i=0;
-  if(simpleLabel.test(lines[0]?.trim()??'')&&/^\s*\u250c\u2500+\u2510\s*$/.test(lines[1]??'')){
-    title=simpleLabel.exec(lines[0].trim())![1];i=1;
+  if(lines[0]?.trim() && /^\s*\u250c\u2500+\u2510\s*$/.test(lines[1]??'')){
+    const heading=lines[0].trim(), label=simpleLabel.exec(heading);
+    if(!label && /[\u2500-\u257f<>|]/.test(heading))return;
+    title=label ? [label[1],label[2]].filter(Boolean).join(' ') : heading;i=1;
   }
   let connector:{directed:boolean;label?:string}|undefined;
   while(i<lines.length){
@@ -760,6 +762,63 @@ function parseAcronymVisual(lines:string[]):StructuredFlow|undefined {
   return {nodes:parts.map(part=>({title:part![1],details:[part![2]],edgeBefore:'none'}))};
 }
 
+
+// Complete ASCII frames linked by explicit down arrows, including a shared
+// title header above the first card. Failure leaves the original block intact.
+function parseAsciiBoxChain(lines:string[]):StructuredFlow|undefined {
+  const frame=/^\s*\+-{3,}\+\s*$/;
+  const row=/^\s*\|(.*?)\|\s*$/;
+  if(!frame.test(lines[0]??''))return;
+  let i=1,title:string|undefined;
+  const nodes:FlowNode[]=[];
+  let directed=false;
+  while(i<lines.length){
+    const content:string[]=[];
+    while(i<lines.length&&!frame.test(lines[i])){
+      const m=row.exec(lines[i++]);if(!m)return;
+      if(m[1].trim())content.push(m[1].trim());
+    }
+    if(!content.length||i>=lines.length)return;
+    i++;
+    // A title frame followed immediately by the first content row.
+    if(!nodes.length&&!title&&content.length===1&&i<lines.length&&row.test(lines[i])){
+      title=content[0];continue;
+    }
+    nodes.push({title:content[0],details:content.slice(1),edgeBefore:nodes.length?(directed?'arrow':'line'):undefined});
+    if(i===lines.length)break;
+    if(!/^\s*\|\s*$/.test(lines[i++]??''))return;
+    directed=/^\s*(?:v|V|\u25bc|\u2193)\s*$/.test(lines[i]??'');
+    if(!directed)return;
+    i++;
+    if(!frame.test(lines[i++]??''))return;
+  }
+  return nodes.length>=2&&directed?{title,nodes}:undefined;
+}
+
+// Independent rows of explicit horizontal arrows are not one long chain.
+// Preserve each complete row as a single panel, with no arrows between rows.
+function parseParallelArrowRows(lines:string[]):StructuredFlow|undefined {
+  if(lines.length<2||lines.length>12)return;
+  const rows:FlowNode[]=[];
+  let count:number|undefined;
+  let comparison=false;
+  for(const raw of lines){
+    const line=raw.trim();
+    if(/^VS$/i.test(line)){
+      if(rows.length!==1||comparison)return;
+      rows.push({title:line,details:[],edgeBefore:'none'});comparison=true;continue;
+    }
+    const parts=line.split(/\s*(?:[=-]+>|\u2192|\u2500+[\u25ba\u25b6])\s*/);
+    if(parts.length<2||parts.length>4||parts.some(part=>!part.trim()||/[\u2500-\u257f<>|]/.test(part)))return;
+    if(count!==undefined&&count!==parts.length)return;
+    count=parts.length;
+    const children=parts.map(part=>({title:part.trim().replace(/^\[([^\]]+)\]$/,'$1'),details:[]}));
+    rows.push({title:children[0].title,details:[],grouped:children,edgeBefore:'none'});
+  }
+  if(comparison&&rows.length!==3)return;
+  return rows.length>=2?{nodes:rows}:undefined;
+}
+
 // Narrow production patterns: framed horizontal sequences, sparse columns,
 // straight vertical sequences, and boxes. Existing parsers remain first choice.
 export function parseStructuredVisual(value:string):StructuredFlow|undefined {
@@ -767,6 +826,8 @@ export function parseStructuredVisual(value:string):StructuredFlow|undefined {
   if(lines.length>80)return;
   const originalLines=[...lines];
   const paired=parsePairedComparison(lines);if(paired)return paired;
+  const boxedAscii=parseAsciiBoxChain(lines);if(boxedAscii)return boxedAscii;
+  const parallelRows=parseParallelArrowRows(lines);if(parallelRows)return parallelRows;
   let title:string|undefined;
   const frame=/^\s*\+-{3,}\+\s*$/;
   if(frame.test(lines[0]??'')&&frame.test(lines.at(-1)??'')){
@@ -782,7 +843,7 @@ export function parseStructuredVisual(value:string):StructuredFlow|undefined {
   return parseHorizontalVisual(lines,title) ?? (!title?parseVerticalVisual(lines)??parseBoxedVertical(lines)??parseForkVisual(lines)??parseTreeVisual(lines)??parseAcronymVisual(lines):undefined) ?? parseFramedVisual(originalLines);
 }
 function looksLikeVisualDiagram(value:string):boolean {
-  return /^\s*={5,}\s*$/m.test(value)&&/(?:[=-]{2,}>|\u2192)/.test(value) || /[\u250c\u2510\u2514\u2518\u2534\u252c\u251c\u2524\u25bc\u2193]/.test(value) ||
+  return /\u2500+[\u25ba\u25b6]/.test(value) || value.split(/\r?\n/).filter(line=>/(?:[=-]{2,}>|\u2192)/.test(line)).length>=2 || /^\s*={5,}\s*$/m.test(value)&&/(?:[=-]{2,}>|\u2192)/.test(value) || /[\u250c\u2510\u2514\u2518\u2534\u252c\u251c\u2524\u25bc\u2193]/.test(value) ||
     /(?:[=-]{2,}>|\u2192)/.test(value)&&(/\[[^\]]+\]/.test(value)||/^\s*\+-{3,}\+/m.test(value));
 }
 
@@ -1534,7 +1595,9 @@ export async function generateProductPdf({
     const fullHeight = bottomLimit - contentTopMm;
     if (panels.some(panel => panel.height + panel.edgeHeight + 10 > fullHeight)) return false;
     const total = panels.reduce((sum, panel) => sum + panel.height + panel.edgeHeight, 0) + (panels.length - 1) * 6 + 5;
-    if (total <= fullHeight) ensureSpace(total);
+    // Avoid a nearly empty page when a full diagram fits a fresh page but
+    // its first complete panel(s) already fit below a chapter heading.
+    if (total <= fullHeight && (total <= bottomLimit - y || y - contentTopMm >= 30)) ensureSpace(total);
     else if (title && panels.length > 1) {
       const firstPairHeight = panels[0].height + panels[1].height + panels[1].edgeHeight + 12;
       if(firstPairHeight <= fullHeight) ensureSpace(firstPairHeight);
