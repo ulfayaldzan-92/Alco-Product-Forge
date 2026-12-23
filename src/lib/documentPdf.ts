@@ -41,7 +41,7 @@ export interface PdfBuildResult {
   filename: string;
   pageCount: number;
   tocEntriesCount: number;
-  editorialDiagnostics?: { pages: {page:number;width:number;height:number;hasBody:boolean}[]; bodyFontReady:boolean; headingFontReady:boolean; imageFallbacks:number; diagramFallbacks?:number; brokenDiagramFallbacks?:number };
+  editorialDiagnostics?: { pages: {page:number;width:number;height:number;hasBody:boolean}[]; bodyFontReady:boolean; headingFontReady:boolean; imageFallbacks:number; diagramFallbacks?:number; brokenDiagramFallbacks?:number; semanticReviewCount?:number };
 }
 
 interface InlineRunToken {
@@ -467,7 +467,7 @@ function parseSectionDiagram(value: string): SectionDiagram | undefined {
   return { title, parts };
 }
 
-type FlowNode = { title: string; details: string[]; grouped?: FlowNode[]; parallel?: boolean; edgeBefore?: 'arrow'|'line'|'none'; connectorLabel?: string };
+type FlowNode = { title: string; details: string[]; grouped?: FlowNode[]; parallel?: boolean; edgeBefore?: 'arrow'|'line'|'none'|'both'; connectorLabel?: string; kind?: 'branch'|'comparison'|'dialogue'|'worksheet'|'rhythm'|'annotation'; pairedRows?: boolean; rhythmGaps?: number[] };
 
 // Only explicit right/down-directed sequences are eligible. All words stay in
 // their original order; indentation changes presentation, never relationships.
@@ -574,7 +574,13 @@ function parseHorizontalVisual(lines:string[], title?:string):StructuredFlow|und
     for(const cell of cells)nodes[cell.column].details.push(cell.text);
   }
   if(nodes.some(n=>!n.details.length))return;
-  if(edges.size===nodes.length-1)return {title,nodes};
+  if(edges.size===nodes.length-1){
+    // Only explicit aligned bullet rows connect corresponding alternatives.
+    if(nodes.length===2 && nodes[1].connectorLabel && nodes[0].details.length>1 &&
+      nodes[0].details.length===nodes[1].details.length &&
+      nodes.every(n=>n.details.every(d=>/^[-•]\s+\S/.test(d)))) nodes[1].pairedRows=true;
+    return {title,nodes};
+  }
   // No arrows means an explicitly labelled comparison, not a directional flow.
   if(!edges.size&&nodes.length===2)return {title,nodes:[{title:nodes[0].title,details:[],grouped:nodes,parallel:true}]};
 }
@@ -656,7 +662,7 @@ function parseForkVisual(lines:string[]):StructuredFlow|undefined {
     if(!cells||cells.length!==2)return;
     for(const cell of cells)children[cell.column].details.push(cell.text);
   }
-  const nodes:FlowNode[]=[parent,{title:children[0].title,details:[],grouped:children,parallel:true}];
+  const nodes:FlowNode[]=[parent,{title:children[0].title,details:[],grouped:children,parallel:true,kind:'branch'}];
   if(i===lines.length)return{nodes};
   if(/^\s*\u2502\s{2,}\u2502\s*$/.test(lines[i]) && /^\s*\u25bc\s{2,}\u25bc\s*$/.test(lines[i+1]??'')){
     for(const row of lines.slice(i+2)){const cells=positionedCells(row,starts);if(!cells||cells.length!==2)return;for(const cell of cells)children[cell.column].details.push(cell.text);}
@@ -680,7 +686,7 @@ function parsePairedComparison(lines:string[]):StructuredFlow|undefined {
   const rightStart=lines[3].lastIndexOf(header[2]);
   const nodes:FlowNode[]=[];
   let active:FlowNode[]|undefined;
-  const push=()=>{if(active)nodes.push({title:active[0].title,details:[],grouped:active.map(child=>({...child,details:[child.details.join(' ')]})),edgeBefore:'none'});};
+  const push=()=>{if(active)nodes.push({title:active[0].title,details:[],grouped:active.map(child=>({...child,details:[child.details.join(' ')]})),edgeBefore:'none',kind:'comparison'});};
   for(const raw of lines.slice(5,-1)){
     const pair=/^\s*\*\s+(.+?)\s+={2,}>\s+\*\s+(.+?)\s*$/.exec(raw);
     if(pair){push();active=[{title:header[1],details:[pair[1]]},{title:header[2],details:[pair[2]]}];continue;}
@@ -758,7 +764,7 @@ function parseTreeVisual(lines:string[]):StructuredFlow|undefined {
     ended=branch[1]==='\u2514';
   }
   if(!ended||children.length<2)return;
-  return {nodes:[{title:root[1],details:[...(root[2]?[root[2]]:[]),...intro]},{title:children[0].title,details:[],grouped:children,parallel:true,edgeBefore:'line'}]};
+  return {nodes:[{title:root[1],details:[...(root[2]?[root[2]]:[]),...intro]},{title:children[0].title,details:[],grouped:children,parallel:true,edgeBefore:'line',kind:'branch'}]};
 }
 function parseAcronymVisual(lines:string[]):StructuredFlow|undefined {
   if(lines.length<3||lines.length>12)return;
@@ -835,7 +841,7 @@ function parseScenarioWorksheet(value:string):StructuredFlow|undefined {
     if(border.test(line))continue;
     const row=/^\s*\|(.*?)\|\s*$/.exec(line);if(!row)return;
     const text=row[1].trim();if(!text)continue;
-    if(/^SKENARIO\s+\d+\s*:/i.test(text))nodes.push({title:text,details:[],edgeBefore:'none'});
+    if(/^SKENARIO\s+\d+\s*:/i.test(text))nodes.push({title:text,details:[],edgeBefore:'none',kind:'worksheet'});
     else if(nodes.length)nodes.at(-1)!.details.push(text);
     else return;
   }
@@ -849,7 +855,7 @@ function parseEditorialDialogue(value:string):StructuredFlow|undefined {
   const nodes:FlowNode[]=[];
   for(const line of lines.slice(1)){
     const turn=/^\s*(?:\[([^\]]{1,36})\]|([\p{L}][\p{L} .'-]{0,30}))\s*:\s*(\S.*)$/u.exec(line);
-    if(turn){nodes.push({title:(turn[1]||turn[2]).trim()+':',details:[turn[3]],edgeBefore:'none'});continue;}
+    if(turn){nodes.push({title:(turn[1]||turn[2]).trim()+':',details:[turn[3]],edgeBefore:'none',kind:'dialogue'});continue;}
     if(!nodes.length||/[\u2500-\u257f]/.test(line))return;
     nodes.at(-1)!.details.push(line.trim());
   }
@@ -863,7 +869,39 @@ function parseAnnotatedConnection(lines:string[]):StructuredFlow|undefined {
   if(!m||!/^\s*\u2502\s{2,}\u2502\s*$/.test(lines[1]))return;
   const note=/^\s*\u2514\u2500+\s*\(([^()]+)\)\s*\u2500+\u2518\s*$/.exec(lines[2]);
   if(!note)return;
-  return {nodes:[{title:m[1],details:[]},{title:m[3],details:[],connectorLabel:m[2]},{title:note[1],details:[],edgeBefore:'none'}]};
+  return {nodes:[{title:m[1],details:[]},{title:m[3],details:[],connectorLabel:m[2]},{title:note[1],details:[],edgeBefore:'none',kind:'annotation'}]};
+}
+
+// Explicit bidirectional connection followed by labelled child branches.
+function parseBidirectionalTree(lines:string[]):StructuredFlow|undefined {
+  if(lines.length<5)return;
+  const top=simpleLabel.exec(lines[0].trim());
+  if(!top || !/^\s*(?:▲|↑)\s*$/.test(lines[1]))return;
+  const label=/^\s*(?:│|\|)\s*\(([^()]+)\)\s*$/.exec(lines[2]);
+  if(!label || !/^\s*(?:▼|↓)\s*$/.test(lines[3]))return;
+  const bottom=simpleLabel.exec(lines[4].trim());if(!bottom)return;
+  const details:string[]=[];
+  for(let i=5;i<lines.length;i++){
+    const m=/^\s*([├└])─+\s*(\S.*)$/.exec(lines[i]);
+    if(!m || (m[1]==='└')!==(i===lines.length-1))return;
+    details.push('• '+m[2]);
+  }
+  return {nodes:[{title:top[1],details:top[2]?[top[2]]:[]},{title:bottom[1],details:[...(bottom[2]?[bottom[2]]:[]),...details],edgeBefore:'both',connectorLabel:label[1]}]};
+}
+
+// Rhythm is categorical spacing, never an invented duration/measurement.
+function parseRhythmVisual(lines:string[]):StructuredFlow|undefined {
+  if(lines.length<2 || lines.length>4)return;
+  const nodes:FlowNode[]=[];
+  for(const line of lines){
+    const row=/^\s*([^:\[\]]{2,70}):\s*(\[[^\]]+\](?:\s*(?:-+|\.{3}|…)\s*\[[^\]]+\])+)\s*(\([^()]+\))?\s*$/.exec(line);
+    if(!row)return;
+    const tokens=[...row[2].matchAll(/\[([^\]]+)\]/g)];
+    if(tokens.length<2||tokens.length>8||tokens.some(t=>t[1].length>20))return;
+    const gaps=tokens.slice(1).map((t,i)=>/\.|…/.test(row[2].slice(tokens[i].index!+tokens[i][0].length,t.index))?3:1);
+    nodes.push({title:row[1].trim(),details:row[3]?[row[3]]:[],kind:'rhythm',grouped:tokens.map(t=>({title:t[1],details:[]})),rhythmGaps:gaps,edgeBefore:'none'});
+  }
+  return nodes.some(n=>n.rhythmGaps!.includes(3))?{nodes}:undefined;
 }
 
 // Narrow production patterns: framed horizontal sequences, sparse columns,
@@ -872,6 +910,8 @@ export function parseStructuredVisual(value:string):StructuredFlow|undefined {
   let lines=value.trimEnd().split(/\r?\n/).filter(line=>line.trim());
   if(lines.length>80)return;
   const originalLines=[...lines];
+  const bidirectional=parseBidirectionalTree(lines);if(bidirectional)return bidirectional;
+  const rhythm=parseRhythmVisual(lines);if(rhythm)return rhythm;
   const paired=parsePairedComparison(lines);if(paired)return paired;
   const annotated=parseAnnotatedConnection(lines);if(annotated)return annotated;
   const boxedAscii=parseAsciiBoxChain(lines);if(boxedAscii)return boxedAscii;
@@ -891,7 +931,7 @@ export function parseStructuredVisual(value:string):StructuredFlow|undefined {
   return parseHorizontalVisual(lines,title) ?? (!title?parseVerticalVisual(lines)??parseBoxedVertical(lines)??parseForkVisual(lines)??parseTreeVisual(lines)??parseAcronymVisual(lines):undefined) ?? parseFramedVisual(originalLines);
 }
 function looksLikeVisualDiagram(value:string):boolean {
-  return /\u2500+[\u25ba\u25b6]/.test(value) || value.split(/\r?\n/).filter(line=>/(?:[=-]{2,}>|\u2192)/.test(line)).length>=2 || /^\s*={5,}\s*$/m.test(value)&&/(?:[=-]{2,}>|\u2192)/.test(value) || /[\u250c\u2510\u2514\u2518\u2534\u252c\u251c\u2524\u25bc\u2193]/.test(value) ||
+  return /\u25b2|\u2191/.test(value) || /\[[^\]]+\]\s*(?:[-]+|\.{3})\s*\[[^\]]+\]/.test(value) || /\u2500+[\u25ba\u25b6]/.test(value) || value.split(/\r?\n/).filter(line=>/(?:[=-]{2,}>|\u2192)/.test(line)).length>=2 || /^\s*={5,}\s*$/m.test(value)&&/(?:[=-]{2,}>|\u2192)/.test(value) || /[\u250c\u2510\u2514\u2518\u2534\u252c\u251c\u2524\u25bc\u2193]/.test(value) ||
     /(?:[=-]{2,}>|\u2192)/.test(value)&&(/\[[^\]]+\]/.test(value)||/^\s*\+-{3,}\+/m.test(value));
 }
 
@@ -1141,7 +1181,7 @@ export async function generateProductPdf({
   const pageStreams = (pdf.internal as unknown as {pages:string[][]}).pages;
   const headerEnds = new WeakMap<string[],number>();
   let imageFallbacks = product.coverImage && !decodedCover ? 1 : 0;
-  let diagramFallbacks=0, brokenDiagramFallbacks=0;
+  let diagramFallbacks=0, brokenDiagramFallbacks=0, semanticReviewCount=0;
   const drawRunningHeader = () => {
     const { pageWidth } = getPageMetrics();
     applyPdfFontStyle(pdf, fontsReady, {});
@@ -1622,32 +1662,60 @@ export async function generateProductPdf({
   };
 
   const renderFlowNodes = (nodes: FlowNode[], title?: string): boolean => {
+    const sourceReview=nodes.some(n=>n.grouped?.some(c=>/^SALAH$/i.test(c.title.trim()))&&n.grouped?.some(c=>/^BENAR$/i.test(c.title.trim())));
+    if(nodes.length===2&&nodes[1].pairedRows){const [left,right]=nodes;nodes=left.details.map((d,i)=>({title:left.title,details:[],kind:'comparison',edgeBefore:'none',connectorLabel:right.connectorLabel,grouped:[{title:left.title,details:[d]},{title:right.title,details:[right.details[i]]}]}));}
     if(title)nodes=[{title,details:[]},...nodes.map((node,index)=>index?node:{...node,edgeBefore:'none' as const})];
     const { usableWidth, bottomLimit } = getPageMetrics();
     const fontPt = mobile ? 11 : 10.5;
     const lineMm = ptToMm(fontPt) * 1.35;
     const width = usableWidth - 9;
     const x = margin + 4.5;
-    const wrap = (text: string, bold: boolean): { text: string; bold: boolean }[] => {
+    const wrap = (text: string, bold: boolean, targetWidth=width): { text: string; bold: boolean }[] => {
       applyPdfFontStyle(pdf, fontsReady, { bold });
       pdf.setFontSize(fontPt);
       let clean=sanitizeTextForPdf(text);
       if(/_{8,}/.test(clean)){const run=clean.match(/_{8,}/)![0];let n=run.length;while(n>8&&pdf.getTextWidth(clean.replace(run,'_'.repeat(n)))>width-8)n--;clean=clean.replace(run,'_'.repeat(n));}
-      const lines: string[] = pdf.splitTextToSize(clean, width - 8);
+      const lines: string[] = pdf.splitTextToSize(clean, targetWidth - 8);
       return lines.map(line => ({ text: line, bold }));
     };
     if (nodes.some(node => !node.title.trim())) return false;
+    applyPdfFontStyle(pdf,fontsReady,{bold:true});pdf.setFontSize(fontPt);
+    const rhythmScale=Math.min(3,...nodes.filter(n=>n.kind==='rhythm'&&n.grouped).map(n=>(width-8-.3-n.grouped!.reduce((sum,c)=>sum+pdf.getTextWidth(c.title)+2.6,0))/(n.rhythmGaps!.reduce((a,b)=>a+b,0)||1)));
     const panels = nodes.map(node => {
-      const lines = node.grouped ? node.grouped.flatMap((child,index)=>[...(index?(node.parallel?[{text:'',bold:false}]:wrap("↓",true)):[]),...wrap(child.title,true),...child.details.flatMap(detail=>wrap(detail,false))]) : [...wrap(node.title, true), ...node.details.flatMap(detail => wrap(detail, false))];
-      const edgeLines=node.connectorLabel?wrap(node.connectorLabel,false):[];
-      return { lines, height: lines.length * lineMm + 6, edgeLines, edgeHeight:edgeLines.length*lineMm };
+      const group=node.grouped;
+      const isRhythm=node.kind==='rhythm'&&!!group;
+      const separate=!!group&&!isRhythm&&(node.parallel||node.kind==='comparison'||node.kind==='branch');
+      const columns=separate&&!mobile?group!.length:1;
+      const merge=node.kind==='branch'&&nodes[nodes.indexOf(node)+1]&&nodes[nodes.indexOf(node)+1].edgeBefore!=='none';
+      const cellWidth=(width-(columns-1)*6)/columns-(node.kind==='branch'&&mobile?(merge?14:7):0);
+      const children=separate ? group!.map(child=>{
+        const lines=[...wrap(child.title,true,cellWidth),...child.details.flatMap(d=>wrap(d,false,cellWidth))];
+        return {lines,height:lines.length*lineMm+6,title:child.title};
+      }):[];
+      const lines = isRhythm ? [...wrap(node.title,true),...node.details.flatMap(d=>wrap(d,false))] :
+        group&&!separate ? group.flatMap((child,index)=>[...(index?wrap("\u2193",true):[]),...wrap(child.title,true),...child.details.flatMap(detail=>wrap(detail,false))]) :
+        [...wrap(node.title, true), ...node.details.flatMap(detail => wrap(detail, false))];
+      const edgeLines=node.connectorLabel&&!separate?wrap(node.connectorLabel,false):[];
+      const internalLabel=separate&&node.connectorLabel?wrap(node.connectorLabel,false):[];
+      applyPdfFontStyle(pdf,fontsReady,{bold:true});pdf.setFontSize(fontPt);
+      const tokenWidths=isRhythm?group!.map(c=>pdf.getTextWidth(c.title)+2.6):[];
+      // Maintain qualitative short/long spacing while fitting the available width.
+      const gapUnits=isRhythm?node.rhythmGaps!.reduce((a,b)=>a+b,0):0;
+      const gapScale=gapUnits?Math.max(.55,rhythmScale):0;
+      const rhythmGap=isRhythm?node.rhythmGaps!.map(g=>g*gapScale):[];
+      const rhythmWidth=tokenWidths.reduce((a,b)=>a+b,0)+rhythmGap.reduce((a,b)=>a+b,0);
+      const internalGap=internalLabel.length*lineMm+ (node.kind==='comparison'&&!node.parallel?5:0);
+      const height=separate?(columns>1?Math.max(...children.map(c=>c.height))+internalGap:children.reduce((sum,c)=>sum+c.height,0)+(children.length-1)*5+internalGap):
+        lines.length*lineMm+6+(isRhythm?lineMm+9:0);
+      return { lines,height,edgeLines,edgeHeight:edgeLines.length*lineMm,children,columns,cellWidth,separate,isRhythm,tokenWidths,rhythmGap,rhythmWidth,internalLabel,internalGap,merge };
     });
     const fullHeight = bottomLimit - contentTopMm;
-    if (panels.some(panel => panel.height + panel.edgeHeight + 10 > fullHeight)) return false;
+    if (panels.some(panel => panel.height + panel.edgeHeight + 10 > fullHeight || panel.rhythmWidth>width-8)) return false;
+    if(sourceReview)semanticReviewCount++;
     const total = panels.reduce((sum, panel) => sum + panel.height + panel.edgeHeight, 0) + (panels.length - 1) * 6 + 5;
     // Avoid a nearly empty page when a full diagram fits a fresh page but
     // its first complete panel(s) already fit below a chapter heading.
-    if (total <= fullHeight && (total <= bottomLimit - y || y - contentTopMm >= 30)) ensureSpace(total);
+    if (total <= fullHeight && (nodes.some(n=>n.edgeBefore==='both'||n.kind==='branch'||n.kind==='rhythm') || total <= bottomLimit - y || y - contentTopMm >= 30)) ensureSpace(total);
     else if (title && panels.length > 1) {
       const firstPairHeight = panels[0].height + panels[1].height + panels[1].edgeHeight + 12;
       if(firstPairHeight <= fullHeight) ensureSpace(firstPairHeight);
@@ -1661,7 +1729,10 @@ export async function generateProductPdf({
         setDrawColor(pdf, COLORS.accent);
         pdf.setLineWidth(0.45);
         pdf.line(center, y - 3, center, y + 1);
-        if(nodes[index].edgeBefore!=='line'){
+        if(nodes[index].edgeBefore==='both'){
+          pdf.line(center-1.5,y-1.2,center,y-3);pdf.line(center+1.5,y-1.2,center,y-3);
+        }
+        if(nodes[index].edgeBefore!=='line' && nodes[index].kind!=='branch'){
           pdf.line(center - 1.5, y - 0.5, center, y + 1);
           pdf.line(center + 1.5, y - 0.5, center, y + 1);
         }
@@ -1672,16 +1743,96 @@ export async function generateProductPdf({
           pdf.text(line.text,center,y,{align:'center'});y+=lineMm;
         }
       }
-      setFillColor(pdf, COLORS.accentSoft);
-      setDrawColor(pdf, COLORS.border);
-      pdf.setLineWidth(0.25);
-      pdf.roundedRect(x, y - 3, width, panel.height, 1.5, 1.5, 'FD');
-      panel.lines.forEach((line, row) => {
-        applyPdfFontStyle(pdf, fontsReady, { bold: line.bold });
-        pdf.setFontSize(fontPt);
-        setTextColor(pdf, line.bold ? COLORS.accent : COLORS.ink);
-        pdf.text(line.text, x + 4, y + 1.5 + row * lineMm);
-      });
+      const node=nodes[index];
+      const drawLines=(lines:{text:string;bold:boolean}[],atX:number,atY:number)=>{
+        lines.forEach((line,row)=>{
+          applyPdfFontStyle(pdf,fontsReady,{bold:line.bold});pdf.setFontSize(fontPt);
+          setTextColor(pdf,line.bold?COLORS.accent:COLORS.ink);
+          pdf.text(line.text,atX,atY+row*lineMm);
+        });
+      };
+      if(panel.separate){
+        let top=y-3;
+        if(panel.internalLabel.length && panel.columns>1){
+          drawLines(panel.internalLabel,x+4,y+1.5);
+          top+=panel.internalGap;
+        }
+        let offset=0;
+        const centers:number[]=[];
+        panel.children.forEach((child,i)=>{
+          const childX=x+(panel.columns>1?i*(panel.cellWidth+6):node.kind==='branch'?7:0);
+          const childY=top+(panel.columns>1?0:offset);
+          const bg=/^SALAH$/i.test(child.title.trim())?{r:250,g:235,b:232}:/^BENAR$/i.test(child.title.trim())?{r:229,g:242,b:231}:i%2===0?COLORS.surface:COLORS.accentSoft;
+          setFillColor(pdf,bg);setDrawColor(pdf,COLORS.border);pdf.setLineWidth(.25);
+          pdf.roundedRect(childX,childY,panel.cellWidth,child.height,1.5,1.5,'FD');
+          drawLines(child.lines,childX+4,childY+4.5);
+          centers.push(childX+panel.cellWidth/2);
+          if(panel.columns===1&&i<panel.children.length-1){
+            offset+=child.height+5;
+            if(node.kind==='comparison'&&!node.parallel){
+              const cx=x+width/2;setDrawColor(pdf,COLORS.accent);pdf.setLineWidth(.35);
+              if(panel.internalLabel.length){
+                drawLines(panel.internalLabel,x+4,top+offset);offset+=panel.internalLabel.length*lineMm;
+              }
+              pdf.line(cx,top+offset-3,cx,top+offset+1);
+              pdf.line(cx-1.3,top+offset-.5,cx,top+offset+1);pdf.line(cx+1.3,top+offset-.5,cx,top+offset+1);
+              offset+=5;
+            }
+          }
+        });
+        if(node.kind==='branch'){
+          setDrawColor(pdf,COLORS.accent);pdf.setLineWidth(.35);
+          if(panel.columns>1){
+            const barY=top-1.5;pdf.line(centers[0],barY,centers.at(-1)!,barY);
+            for(const cx of centers){pdf.line(cx,barY,cx,top);pdf.line(cx-1,top-1,cx,top);pdf.line(cx+1,top-1,cx,top);}
+            // Explicit merge: join branch bottoms before the following edge.
+            if(nodes[index+1]&&nodes[index+1].edgeBefore!=='none'){
+              const bottom=top+Math.max(...panel.children.map(c=>c.height))+1.5;
+              pdf.line(centers[0],bottom,centers.at(-1)!,bottom);
+              centers.forEach((cx,i)=>pdf.line(cx,top+panel.children[i].height,cx,bottom));
+            }
+          }else{
+            const rail=x+2, rightRail=x+width-2;let childTop=top;
+            const lastCenter=top+panel.height-panel.children.at(-1)!.height/2;
+            pdf.line(x+width/2,top-2,rail,top-2);pdf.line(rail,top-2,rail,lastCenter);
+            panel.children.forEach((child,i)=>{
+              const cy=childTop+child.height/2;pdf.line(rail,cy,x+7,cy);pdf.line(x+5.5,cy-1,x+7,cy);pdf.line(x+5.5,cy+1,x+7,cy);
+              if(panel.merge){
+                pdf.line(x+7+panel.cellWidth,cy,rightRail,cy);
+                if(i===0)pdf.line(rightRail,cy,rightRail,top+panel.height+1);
+              }
+              childTop+=child.height+5;
+            });
+            if(panel.merge)pdf.line(rightRail,top+panel.height+1,x+width/2,top+panel.height+1);
+          }
+        }else if(panel.columns>1&&node.kind==='comparison'&&!node.parallel){
+          const cx=x+panel.cellWidth+3, cy=top+Math.min(...panel.children.map(c=>c.height))/2;
+          setDrawColor(pdf,COLORS.accent);pdf.setLineWidth(.35);pdf.line(cx-2,cy,cx+2,cy);pdf.line(cx+.5,cy-1.3,cx+2,cy);pdf.line(cx+.5,cy+1.3,cx+2,cy);
+        }
+      }else{
+        setFillColor(pdf,node.kind==='dialogue'?(index%2?COLORS.surface:COLORS.accentSoft):node.kind==='worksheet'||node.kind==='annotation'?COLORS.surface:COLORS.accentSoft);
+        setDrawColor(pdf,COLORS.border);pdf.setLineWidth(.25);
+        pdf.roundedRect(x,y-3,width,panel.height,1.5,1.5,'FD');
+        if(node.kind==='dialogue'||node.kind==='worksheet'){
+          setDrawColor(pdf,COLORS.accent);pdf.setLineWidth(.65);pdf.line(x+1.4,y-1,x+1.4,y+panel.height-5);
+        }
+        drawLines(panel.lines,x+4,y+1.5);
+        if(panel.isRhythm){
+          let tx=x+4;
+          const ty=y+panel.lines.length*lineMm+2;
+          node.grouped!.forEach((token,i)=>{
+            const tw=panel.tokenWidths[i];setFillColor(pdf,COLORS.surface);setDrawColor(pdf,COLORS.accent);pdf.setLineWidth(.3);
+            pdf.roundedRect(tx,ty,tw,lineMm+3,1.2,1.2,'FD');
+            applyPdfFontStyle(pdf,fontsReady,{bold:true});pdf.setFontSize(fontPt);setTextColor(pdf,COLORS.accent);
+            pdf.text(token.title,tx+tw/2,ty+lineMm,{align:'center'});
+            if(i<panel.rhythmGap.length){
+              const gap=panel.rhythmGap[i];const cy=ty+(lineMm+3)/2;
+              pdf.line(tx+tw,cy,tx+tw+gap,cy);
+              tx+=tw+gap;
+            }
+          });
+        }
+      }
       y += panel.height;
       pageHasBodyContent = true;
     }
@@ -2224,6 +2375,8 @@ export async function generateProductPdf({
       pdf.setFontSize(fontPt);
       const lines: string[] = pdf.splitTextToSize(entry.text, usableWidth - indent - 18);
       const lineHeight = ptToMm(fontPt) * 1.4;
+      const entryHeight=lines.length*lineHeight;
+      if(entryHeight<=bottomLimit-firstY && tocY+entryHeight>bottomLimit && tocPages.at(-1)!.length){tocPages.push([]);tocY=firstY;}
       for (let i = 0; i < lines.length; i++) {
         if (tocY + lineHeight > bottomLimit) {
           tocPages.push([]);
@@ -2332,7 +2485,7 @@ export async function generateProductPdf({
     filename,
     pageCount: totalPages,
     tocEntriesCount: recordedToc.length,
-    editorialDiagnostics: {pages:diagnosticsPages,bodyFontReady:fontsReady,headingFontReady:editorialFontsReady,imageFallbacks,diagramFallbacks,brokenDiagramFallbacks},
+    editorialDiagnostics: {pages:diagnosticsPages,bodyFontReady:fontsReady,headingFontReady:editorialFontsReady,imageFallbacks,diagramFallbacks,brokenDiagramFallbacks,semanticReviewCount},
   };
 }
 

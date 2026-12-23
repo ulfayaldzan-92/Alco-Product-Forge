@@ -1430,3 +1430,48 @@ test('V5 editorial classification, scenario worksheets, labelled connections, an
   if(process.env.APF_EDITORIAL_FIXTURE_DIR)require('node:fs').writeFileSync(require('node:path').join(process.env.APF_EDITORIAL_FIXTURE_DIR,'structured-v5-'+format+'.pdf'),result.bytes);
  }
 });
+
+
+test('Semantic Visual V1 preserves explicit bidirectional, paired rows and rhythm structure',async()=>{
+ const {parseStructuredVisual}=require('../src/lib/documentPdf.ts');
+ const {inspectPdfResult}=require('../src/lib/editorialQuality.ts');
+ const border='+-----------------------------------------------------------------------+';
+ const mutual=['[Otak Anak yang Terancam / Amigdala Aktif]','                       ▲','                       │ (Menyerap Sinyal Tubuh & Suara)','                       ▼','   [Sistem Saraf Otak Orang Tua (Jangkar)]','   ├── Nada Suara Rendah & Berjarak (Akal Sehat)','   └── Postur Tubuh Terbuka & Rendah (Keamanan)'].join('\n');
+ const rhythm=['Pola Bicara Normal:  [Kata]-[Kata]-[Kata]-[Kata] (Cepat)','Pola Nada Rendah:    [Kata] ... [Kata] ... [Napas] ... [Kata] (Terkontrol)'].join('\n');
+ const mirror=[border,'| SISTEM NEURON CERMIN |','|  [ Otak Orang Tua ]  ======( Sinyal Emosi )======>  [ Otak Anak ]      |','|  - Panik / Marah                                   - Semakin Tantrum  |','|  - Tenang / Stabil                                 - Mulai Mereda     |',border].join('\n');
+ const comparison=[border,'| GEOMETRI BAHASA TUBUH |',border,'|  [SALAH]                                  [BENAR]               |','|  - Berdiri tegak berkacak pinggang        - Menurunkan level    |','|  - Duduk/Berlutut sejajar mata            - Mata tidak menantang|','|  - Tatapan mata tajam & mengunci          - Bahu rileks         |',border].join('\n');
+ const fork=['[ TIPE PENONTON ]','                         │','┌──┴──┐','▼                                           ▼','[ TATAPAN MENGHAKIMI ]                       [ KOMENTAR TIDAK DIMINTA ]','│                                           │','▼                                           ▼','Taktik: Kacamata Kuda                        Taktik: Respon Pintu Tertutup','(Fokus visual 100% pada anak)                ("Terima kasih, kami baik-baik saja")'].join('\n');
+ const m=parseStructuredVisual(mutual), r=parseStructuredVisual(rhythm), p=parseStructuredVisual(mirror), b=parseStructuredVisual(fork);
+ assert.equal(m?.nodes[1].edgeBefore,'both');
+ assert.equal(m?.nodes[1].connectorLabel,'Menyerap Sinyal Tubuh & Suara');
+ assert.equal(m?.nodes[1].details.length,2);
+ assert.deepEqual(r?.nodes.map(n=>n.rhythmGaps),[[1,1,1],[3,3,3]]);
+ assert.deepEqual(r?.nodes[1].grouped.map(n=>n.title),['Kata','Kata','Napas','Kata']);
+ assert.equal(p?.nodes[1].pairedRows,true);
+ assert.deepEqual(p?.nodes.map(n=>n.details),[['- Panik / Marah','- Tenang / Stabil'],['- Semakin Tantrum','- Mulai Mereda']]);
+ assert.equal(b?.nodes[1].kind,'branch');
+ assert.equal(parseStructuredVisual(mutual.replace('└──','├──')),undefined);
+ const fence=String.fromCharCode(96).repeat(3);
+ const content='## Bab 1\n\n'+[mutual,rhythm,mirror,comparison,fork].map(x=>fence+'text\n'+x+'\n'+fence).join('\n\n');
+ for(const format of ['a4','mobile']){
+  const product=makeProduct({type:'ebook',title:'Semantik Visual',content});
+  const result=await generateProductPdf({product,brandName:'bundapintar.id',format});
+  const pages=extractFixturePdfPages(result.bytes),all=pages.join(' ');
+  for(const word of ['Menyerap Sinyal','Jangkar','Nada Suara Rendah','Postur Tubuh Terbuka','Pola Bicara Normal','Pola Nada Rendah','Napas','Cepat','Terkontrol','Sinyal Emosi','Panik / Marah','Semakin Tantrum','Tenang / Stabil','Mulai Mereda','Duduk/Berlutut','Taktik: Kacamata Kuda','Taktik: Respon Pintu Tertutup'])assert.ok(all.includes(word),format+' missing '+word);
+  assert.ok(pages.some(page=>page.includes('Panik / Marah')&&page.includes('Semakin Tantrum')),format+' split pair');
+  assert.equal(result.editorialDiagnostics.diagramFallbacks,0);
+  assert.equal(result.editorialDiagnostics.semanticReviewCount,1);
+  assert.ok(inspectPdfResult(format,result).findings.some(f=>f.code==='VISUAL_SEMANTIC_REVIEW'));
+  assert.equal(product.content,content);
+  if(process.env.APF_EDITORIAL_FIXTURE_DIR)require('node:fs').writeFileSync(require('node:path').join(process.env.APF_EDITORIAL_FIXTURE_DIR,'semantic-v1-'+format+'.pdf'),result.bytes);
+ }
+});
+
+test('Semantic Visual V1 TOC keeps ordinary multi-line entries on the same page',async()=>{
+ const titles=Array.from({length:12},(_,i)=>'Bab '+(i+1)+': MulaiUnik'+i+' Komunikasi yang Menenangkan Anak dalam Situasi Tekanan Tinggi dan Tantangan Sehari-hari AkhirUnik'+i);
+ const content=titles.map(t=>'## '+t+'\n\nMateri pembelajaran untuk orang tua.').join('\n\n');
+ const result=await generateProductPdf({product:makeProduct({type:'ebook',title:'TOC Utuh',content}),brandName:'bundapintar.id',format:'mobile'});
+ const toc=extractFixturePdfPages(result.bytes).filter(p=>p.includes('Daftar Isi'));
+ assert.ok(toc.length>1);
+ for(let i=0;i<titles.length;i++)assert.ok(toc.some(p=>p.includes('MulaiUnik'+i+' ')&&p.includes('AkhirUnik'+i+' ')),'split TOC '+i);
+});

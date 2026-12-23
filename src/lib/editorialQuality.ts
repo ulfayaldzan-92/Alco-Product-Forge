@@ -4,7 +4,7 @@ import { MOBILE_PAGE_MM, type PdfEditorialFormat } from './documentLayout';
 import { editorialKitKey } from './editorialBrandKit';
 import { fingerprint } from './productionWire';
 
-export const EDITORIAL_QC_VERSION = 8;
+export const EDITORIAL_QC_VERSION = 9;
 export type EditorialFinding = { severity: 'FAIL'|'REVIEW'; code:string; detail:string; page?:number };
 export interface EditorialFormatReport { format: PdfEditorialFormat; status:'PASS'|'REVIEW'|'FAIL'; pages:number; bytes:number; findings:EditorialFinding[] }
 export interface EditorialQCReport { version:number; key:string; productId:string; checkedAt:number; formats:EditorialFormatReport[]; status:'FAIL'|'REVIEW'|'PASS'; visualReviewed:boolean }
@@ -34,6 +34,7 @@ export function inspectPdfResult(format:PdfEditorialFormat,result:PdfBuildResult
     if (!telemetry.bodyFontReady || !telemetry.headingFontReady) findings.push({severity:'REVIEW',code:'FONT_FALLBACK',detail:'Font editorial tidak lengkap; periksa hasil fallback.'});
     if (telemetry.brokenDiagramFallbacks) fail('DIAGRAM_REFLOW',telemetry.brokenDiagramFallbacks+' diagram tidak dapat dipertahankan dalam satu layout yang utuh.');
     if ((telemetry.diagramFallbacks??0)>(telemetry.brokenDiagramFallbacks??0)) findings.push({severity:'REVIEW',code:'DIAGRAM_FALLBACK',detail:'Diagram asli belum dikenali; periksa hubungan visual sebelum menyetujui.'});
+    if (telemetry.semanticReviewCount) findings.push({severity:'REVIEW',code:'VISUAL_SEMANTIC_REVIEW',detail:telemetry.semanticReviewCount+' perbandingan SALAH/BENAR memerlukan validasi kategori terhadap narasi sumber.'});
     if (telemetry.imageFallbacks) findings.push({severity:'REVIEW',code:'IMAGE_FALLBACK',detail:telemetry.imageFallbacks+' gambar tidak dapat dirender dan memakai fallback.'});
   }
   return {format,status:findings.some(f=>f.severity==='FAIL')?'FAIL':findings.length?'REVIEW':'PASS',pages:result.pageCount,bytes:bytes.length,findings};
