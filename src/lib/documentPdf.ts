@@ -185,7 +185,7 @@ function flattenInlinesToTokens(
   for (const node of inlines) {
     switch (node.type) {
       case 'text': {
-        const clean = sanitizeTextForPdf(node.value);
+        const clean = sanitizeTextForPdf(node.value.replace(/\$\\checkmark\$/g,'\u2713'));
         const parts = clean.split(/(\s+)/);
         for (const part of parts) {
           if (!part) continue;
@@ -206,14 +206,15 @@ function flattenInlinesToTokens(
         break;
       }
       case 'inlineCode': {
-        const clean = sanitizeTextForPdf(node.value);
+        const numericScale=/^\[\s*1(?:\s+\d+){2,}\s*\]$/.test(node.value.trim());
+        const clean = sanitizeTextForPdf(numericScale?node.value.trim().slice(1,-1).trim().replace(/\s+/g,' \u00b7 '):node.value);
         const parts = clean.split(/(\s+)/);
         for (const part of parts) {
           if (!part) continue;
           out.push({
             text: part,
             ...style,
-            mono: true,
+            mono: !numericScale,
             isWhitespace: /^\s+$/.test(part),
           });
         }
@@ -657,6 +658,10 @@ function parseForkVisual(lines:string[]):StructuredFlow|undefined {
   }
   const nodes:FlowNode[]=[parent,{title:children[0].title,details:[],grouped:children,parallel:true}];
   if(i===lines.length)return{nodes};
+  if(/^\s*\u2502\s{2,}\u2502\s*$/.test(lines[i]) && /^\s*\u25bc\s{2,}\u25bc\s*$/.test(lines[i+1]??'')){
+    for(const row of lines.slice(i+2)){const cells=positionedCells(row,starts);if(!cells||cells.length!==2)return;for(const cell of cells)children[cell.column].details.push(cell.text);}
+    return lines.length>i+2?{nodes}:undefined;
+  }
   if(/^\s*\u2502\s{2,}\u2502\s*$/.test(lines[i]))i++;
   if(!/^\s*\u2514\u2500+\u252c\u2500+\u2518\s*$/.test(lines[i++]??'')||!/^\s*\u25bc\s*$/.test(lines[i++]??'')||i!==lines.length-1)return;
   const final=simpleLabel.exec(lines[i].trim());
@@ -819,6 +824,48 @@ function parseParallelArrowRows(lines:string[]):StructuredFlow|undefined {
   return rows.length>=2?{nodes:rows}:undefined;
 }
 
+
+/** Explicit scenario worksheets: retain the question and each answer slot. */
+function parseScenarioWorksheet(value:string):StructuredFlow|undefined {
+  const lines=value.trim().split(/\r?\n/).filter(l=>l.trim());
+  const border=/^\s*\+-{3,}\+\s*$/;
+  if(!border.test(lines[0]??'')||!border.test(lines.at(-1)??'')||!lines.some(l=>/_{8,}/.test(l)))return;
+  const nodes:FlowNode[]=[];
+  for(const line of lines){
+    if(border.test(line))continue;
+    const row=/^\s*\|(.*?)\|\s*$/.exec(line);if(!row)return;
+    const text=row[1].trim();if(!text)continue;
+    if(/^SKENARIO\s+\d+\s*:/i.test(text))nodes.push({title:text,details:[],edgeBefore:'none'});
+    else if(nodes.length)nodes.at(-1)!.details.push(text);
+    else return;
+  }
+  return nodes.length&&nodes.every(n=>n.details.some(l=>/_{8,}/.test(l)))?{nodes}:undefined;
+}
+/** A script is a series of speaker turns, not executable code. */
+function parseEditorialDialogue(value:string):StructuredFlow|undefined {
+  const lines=value.trim().split(/\r?\n/).filter(l=>l.trim());
+  if(!/^(?:ILUSTRASI SIMULASI\s*:|\[\s*LOKASI\s*:)/i.test(lines[0]??''))return;
+  const title=lines[0].trim().replace(/^\[\s*|\s*\]$/g,'');
+  const nodes:FlowNode[]=[];
+  for(const line of lines.slice(1)){
+    const turn=/^\s*(?:\[([^\]]{1,36})\]|([\p{L}][\p{L} .'-]{0,30}))\s*:\s*(\S.*)$/u.exec(line);
+    if(turn){nodes.push({title:(turn[1]||turn[2]).trim()+':',details:[turn[3]],edgeBefore:'none'});continue;}
+    if(!nodes.length||/[\u2500-\u257f]/.test(line))return;
+    nodes.at(-1)!.details.push(line.trim());
+  }
+  if(nodes.length<2||new Set(nodes.map(n=>n.title)).size<2)return;
+  return {title,nodes:nodes.map(n=>({...n,details:[n.details.join(' ')]}))};
+}
+/** Labelled connection plus explicit lower annotation; no guessed extra edge. */
+function parseAnnotatedConnection(lines:string[]):StructuredFlow|undefined {
+  if(lines.length!==3)return;
+  const m=/^\s*\[([^\]]+)\]\s*-{2,}\(([^()]+)\)-{2,}>\s*\[([^\]]+)\]\s*$/.exec(lines[0]);
+  if(!m||!/^\s*\u2502\s{2,}\u2502\s*$/.test(lines[1]))return;
+  const note=/^\s*\u2514\u2500+\s*\(([^()]+)\)\s*\u2500+\u2518\s*$/.exec(lines[2]);
+  if(!note)return;
+  return {nodes:[{title:m[1],details:[]},{title:m[3],details:[],connectorLabel:m[2]},{title:note[1],details:[],edgeBefore:'none'}]};
+}
+
 // Narrow production patterns: framed horizontal sequences, sparse columns,
 // straight vertical sequences, and boxes. Existing parsers remain first choice.
 export function parseStructuredVisual(value:string):StructuredFlow|undefined {
@@ -826,6 +873,7 @@ export function parseStructuredVisual(value:string):StructuredFlow|undefined {
   if(lines.length>80)return;
   const originalLines=[...lines];
   const paired=parsePairedComparison(lines);if(paired)return paired;
+  const annotated=parseAnnotatedConnection(lines);if(annotated)return annotated;
   const boxedAscii=parseAsciiBoxChain(lines);if(boxedAscii)return boxedAscii;
   const parallelRows=parseParallelArrowRows(lines);if(parallelRows)return parallelRows;
   let title:string|undefined;
@@ -1583,7 +1631,9 @@ export async function generateProductPdf({
     const wrap = (text: string, bold: boolean): { text: string; bold: boolean }[] => {
       applyPdfFontStyle(pdf, fontsReady, { bold });
       pdf.setFontSize(fontPt);
-      const lines: string[] = pdf.splitTextToSize(sanitizeTextForPdf(text), width - 8);
+      let clean=sanitizeTextForPdf(text);
+      if(/_{8,}/.test(clean)){const run=clean.match(/_{8,}/)![0];let n=run.length;while(n>8&&pdf.getTextWidth(clean.replace(run,'_'.repeat(n)))>width-8)n--;clean=clean.replace(run,'_'.repeat(n));}
+      const lines: string[] = pdf.splitTextToSize(clean, width - 8);
       return lines.map(line => ({ text: line, bold }));
     };
     if (nodes.some(node => !node.title.trim())) return false;
@@ -1646,6 +1696,9 @@ export async function generateProductPdf({
     const padX = 4;
     const maxCodeTextWidth = usableWidth - padX * 2;
 
+    const editorialBlock=premium&&!block.isPromptBlock&&/^(|text|plaintext|diagram|flow|ascii)$/.test(block.lang)?parseScenarioWorksheet(block.value)??parseEditorialDialogue(block.value):undefined;
+    if(editorialBlock&&renderFlowNodes(editorialBlock.nodes,editorialBlock.title))return;
+
     const sectionDiagram = premium && !block.isPromptBlock && /^(|text|plaintext|diagram|flow|ascii)$/.test(block.lang)
       ? parseSectionDiagram(block.value) : undefined;
     if (sectionDiagram && renderSectionDiagram(sectionDiagram)) return;
@@ -1665,29 +1718,23 @@ export async function generateProductPdf({
         renderFlowNodes(chain.map(title => ({ title, details: [] })))) return;
 
     if (block.isPromptBlock || profile.highlightPromptBlocks) {
-      ensureSpace(18);
-      setFillColor(pdf, COLORS.accentSoft);
-      setDrawColor(pdf, COLORS.border);
-      pdf.setLineWidth(0.25);
-      const headerHeight = 7;
-      pdf.rect(margin, y - 4, usableWidth, headerHeight, 'FD');
-
       applyPdfFontStyle(pdf, fontsReady, { bold: true });
       pdf.setFontSize(typography.supporting.codeLabelPt);
-      setTextColor(pdf, COLORS.accent);
-      const headerTitle = sanitizeTextForPdf(block.promptTitle || 'Prompt Siap Salin');
-      pdf.text(headerTitle, margin + 3, y + 0.5);
-
-      if (block.variables && block.variables.length > 0) {
-        applyPdfFontStyle(pdf, fontsReady, { mono: true });
-        pdf.setFontSize(typography.supporting.codeVariablesPt);
-        setTextColor(pdf, COLORS.muted);
-        const varsLabel = `Variabel: ${block.variables.join(' ')}`;
-        const maxVars = sanitizeTextForPdf(varsLabel).slice(0, 65);
-        pdf.text(maxVars, margin + usableWidth - 3, y + 0.5, { align: 'right' });
-      }
-      y += headerHeight + 1;
-      pageHasBodyContent = true;
+      const titleLines:string[]=pdf.splitTextToSize(sanitizeTextForPdf(block.promptTitle || 'Prompt Siap Salin'),usableWidth-6);
+      const titleMm=ptToMm(typography.supporting.codeLabelPt)*1.35;
+      applyPdfFontStyle(pdf, fontsReady, { mono: true });
+      pdf.setFontSize(typography.supporting.codeVariablesPt);
+      const varLines:string[]=block.variables?.length?pdf.splitTextToSize(sanitizeTextForPdf('Variabel: '+block.variables.join(' ')),usableWidth-6):[];
+      const varMm=ptToMm(typography.supporting.codeVariablesPt)*1.35;
+      const headerHeight=titleLines.length*titleMm+varLines.length*varMm+5;
+      ensureSpace(headerHeight+lineHeight*2+7);
+      setFillColor(pdf,COLORS.accentSoft);setDrawColor(pdf,COLORS.border);pdf.setLineWidth(.25);
+      pdf.rect(margin,y-3,usableWidth,headerHeight,'FD');
+      applyPdfFontStyle(pdf,fontsReady,{bold:true});pdf.setFontSize(typography.supporting.codeLabelPt);setTextColor(pdf,COLORS.accent);
+      titleLines.forEach((line,index)=>pdf.text(line,margin+3,y+index*titleMm+.5));
+      applyPdfFontStyle(pdf,fontsReady,{mono:true});pdf.setFontSize(typography.supporting.codeVariablesPt);setTextColor(pdf,COLORS.muted);
+      varLines.forEach((line,index)=>pdf.text(line,margin+3,y+titleLines.length*titleMm+index*varMm+.5));
+      y+=headerHeight+1;pageHasBodyContent=true;
     }
 
     applyPdfFontStyle(pdf, fontsReady, { mono: true });

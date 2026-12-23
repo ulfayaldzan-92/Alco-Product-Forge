@@ -1405,3 +1405,28 @@ test('V4 unbracketed titles, ASCII stage boxes and independent arrow lanes reflo
    if(process.env.APF_EDITORIAL_FIXTURE_DIR)require('node:fs').writeFileSync(require('node:path').join(process.env.APF_EDITORIAL_FIXTURE_DIR,'structured-v4-'+format+'.pdf'),result.bytes);
  }
 });
+
+
+test('V5 editorial classification, scenario worksheets, labelled connections, and dialogue',async()=>{
+ const {parseStructuredVisual}=require('../src/lib/documentPdf.ts');
+ const {parseDocument}=require('../src/lib/documentIr.ts');
+ const border='+-----------------------------------------------------------------+';
+ const comparison=[border,'| GEOMETRI BAHASA TUBUH |',border,'|  [SALAH]                                  [BENAR]               |','|  - Berdiri tegak berkacak pinggang        - Menurunkan level    |','|  - Duduk/Berlutut sejajar mata            - Mata tidak menantang|','|  - Tatapan mata tajam & mengunci          - Bahu rileks         |','|  - Bahu terangkat & tegang                - Telapak tangan      |','|  - Tangan mengepal/menunjuk               terbuka & santai      |',border].join('\n');
+ const dialog=['ILUSTRASI SIMULASI: PENANGANAN TANTRUM DI SUPERMARKET','[Rian] : (Menjerit, berguling) "MAU MOBIL INI!"','[Dina] : (Langkah 1: Menarik napas dalam, merilekskan rahang)','    (Langkah 2: Berlutut di samping Rian, menurunkan level mata)','[Rian] : "Tapi Rian mau..."','[Dina] : "Ibu tahu kamu kecewa."'].join('\n');
+ const worksheet=[border,'| SKENARIO 1: Tantrum di Tempat Umum (Mall/Supermarket) |',border,'| Frasa Salah: "Jangan bikin malu dong!" |','| Frasa Jangkar Anda (Nada Rendah): |','| 1. "'+'_'.repeat(85)+'" |','| 2. "'+'_'.repeat(85)+'" |',border,border,'| SKENARIO 2: Penolakan Fisik |',border,'| Frasa Jangkar Anda: |','| 1. "'+'_'.repeat(85)+'" |',border].join('\n');
+ const annotated=['[Dunia Luar / Penonton] ----(Dinding Otentisitas)----> [Orang Tua & Anak]','          \u2502                                                     \u2502','          \u2514\u2500\u2500\u2500 (Abaikan Penilaian / Suara Luar) \u2500\u2500\u2500\u2518'].join('\n');
+ const fork=['[ TIPE PENONTON ]','                         \u2502','\u250c\u2500\u2500\u2534\u2500\u2500\u2510','\u25bc                                           \u25bc','[ TATAPAN MENGHAKIMI ]                       [ KOMENTAR TIDAK DIMINTA ]','\u2502                                           \u2502','\u25bc                                           \u25bc','Taktik: Kacamata Kuda                        Taktik: Respon Pintu Tertutup','(Fokus visual 100% pada anak)                ("Terima kasih, kami baik-baik saja")'].join('\n');
+ const fence=String.fromCharCode(96).repeat(3);
+ const content='## Bab 1\n\n'+[comparison,dialog,worksheet,annotated,fork].map(d=>fence+'text\n'+d+'\n'+fence).join('\n\n');
+ const product=makeProduct({type:'ebook',title:'Editorial lintas blok',content});
+ const cp=parseStructuredVisual(comparison);assert.equal(cp?.title,'GEOMETRI BAHASA TUBUH');assert.equal(cp?.nodes[0].grouped.length,2);assert.ok(cp.nodes[0].grouped[1].details.includes('terbuka & santai'));
+ assert.equal(parseStructuredVisual(annotated)?.nodes[1].connectorLabel,'Dinding Otentisitas');assert.equal(parseStructuredVisual(fork)?.nodes[1].grouped.length,2);
+ for(const format of ['a4','mobile']){
+  const result=await generateProductPdf({product,brandName:'bundapintar.id',format});
+  const pages=extractFixturePdfPages(result.bytes),all=pages.join(' ');
+  for(const word of ['GEOMETRI BAHASA TUBUH','SALAH','BENAR','terbuka & santai','MAU MOBIL INI','menurunkan level mata','Ibu tahu kamu kecewa','SKENARIO 1: Tantrum','SKENARIO 2: Penolakan Fisik','Frasa Jangkar Anda','Dinding Otentisitas','Abaikan Penilaian','Taktik: Kacamata Kuda','Taktik: Respon Pintu Tertutup'])assert.ok(all.includes(word),format+' missing '+word);
+  assert.ok(!all.includes('Variabel: [SALAH]'));assert.equal(result.editorialDiagnostics.diagramFallbacks,0);assert.equal(product.content,content);
+  assert.ok(pages.some(p=>p.includes('Rian:')&&p.includes('MAU MOBIL INI')),format+' split speaker');
+  if(process.env.APF_EDITORIAL_FIXTURE_DIR)require('node:fs').writeFileSync(require('node:path').join(process.env.APF_EDITORIAL_FIXTURE_DIR,'structured-v5-'+format+'.pdf'),result.bytes);
+ }
+});

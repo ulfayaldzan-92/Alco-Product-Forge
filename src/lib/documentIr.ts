@@ -651,8 +651,8 @@ export function parseDocument(
         const headingCue = headingStack.join(' ').toLowerCase();
         const isPromptBlock =
           options?.productType === 'prompt-pack' ||
-          headingCue.includes('prompt') ||
-          variables.length > 0;
+          headingCue.includes('prompt') || lang === 'prompt' ||
+          (options?.productType !== 'ebook' && variables.length > 0);
         const promptTitle =
           headingStack.find((h) => /prompt\s+\d+/i.test(h)) ||
           headingStack[headingStack.length - 1] ||
