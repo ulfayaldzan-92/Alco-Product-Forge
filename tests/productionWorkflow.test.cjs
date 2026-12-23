@@ -298,7 +298,7 @@ test('revision preserves existing item decisions, keeps old product, and prepare
       '## Bab 1: Fondasi Sistem',
       'Pembahasan mendalam tentang penyusunan SOP langkah demi langkah, pembagian peran operasional secara jelas, dan teknik pendelegasian tugas harian.',
       '## Bab 2: Evaluasi Berkala',
-      'Cara meninjau metrik kinerja mingguan secara objektif.',
+      'Cara meninjau metrik kinerja mingguan secara objektif. Catat tugas yang selesai, diskusikan hambatan bersama tim, lalu tetapkan langkah berikutnya dan orang yang bertanggung jawab. Gunakan catatan evaluasi sebagai bahan refleksi dan perencanaan pekerjaan.',
     ].join('\n'),
     'template-pack': [
       '# Template Audit',
@@ -328,7 +328,11 @@ test('revision preserves existing item decisions, keeps old product, and prepare
       createdAt: Date.now(),
     };
     products.push(prod);
-    const ready = await confirmResult(project, started, products, { itemId, title });
+    const scope = preview1.envelope.payload.items.find(i=>i.itemId===itemId);
+    const { runContentQC } = require('../src/lib/contentQuality.ts');
+    const { editorialQCKey } = require('../src/lib/editorialQuality.ts');
+    const qc = type === 'ebook' ? await runContentQC(prod, project.brandIntelligence, scope) : undefined;
+    const ready = await confirmResult(project, started, products, scope, qc ? await editorialQCKey(prod,project.brandIntelligence) : undefined, qc ? {key:qc.key,accuracy:true,alignment:true,usefulness:true,evidenceNote:'Fixture synthetic; no external factual claims.'} : undefined);
     project = updateWorkItem(project, IDS.rev1, itemId, () => ready);
   }
 

@@ -348,12 +348,12 @@ export const ProductionReportModal: React.FC<ProductionReportModalProps> = ({
                           key={fmt.format}
                           title={fmt.detail}
                           className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-semibold ${
-                            fmt.available
+                            fmt.contentValid
                               ? "border-[var(--border)] bg-[var(--surface)] text-[var(--text2)]"
                               : "border-[var(--error)]/25 bg-[var(--error)]/5 text-[var(--error)]"
                           }`}
                         >
-                          {fmt.format} {fmt.available ? "✓" : "✕"}
+                          {fmt.format} {fmt.contentValid ? "Prasyarat OK" : "Belum lengkap"}
                         </span>
                       ))}
                     </div>

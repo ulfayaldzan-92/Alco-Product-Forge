@@ -129,6 +129,7 @@ function evaluateStructureForType(
   productType: ProductType,
   model: DocumentModel,
   visibleWords: number,
+  config?: Product["productionConfig"],
 ): { passed: boolean; reasons: string[]; detail: string } {
   const headings: HeadingBlock[] = [];
   const paragraphs: ParagraphBlock[] = [];
@@ -256,6 +257,83 @@ function evaluateStructureForType(
     }
   }
 
+  // Check the actual requested quantities for newly generated products.
+  // Existing products without a saved configuration retain the legacy structural checks.
+  if (config) {
+    const groups = (pattern: RegExp) => {
+      const result: DocumentBlock[][] = [];
+      let current: DocumentBlock[] | undefined;
+      let depth = 0;
+      for (const block of model.blocks) {
+        if (block.type === "heading" && block.depth <= depth) current = undefined;
+        if (block.type === "heading" && pattern.test(block.plainText)) {
+          current = []; result.push(current); depth = block.depth;
+        } else if (current) current.push(block);
+      }
+      return result;
+    };
+    const exact = (actual: number, expected: number, label: string) => {
+      if (Number.isInteger(expected) && expected > 0 && actual !== expected)
+        reasons.push(label + ": " + actual + " dari " + expected + " yang dikonfigurasi.");
+    };
+    const has = (blocks: DocumentBlock[], pattern: RegExp) =>
+      blocks.some(b => b.type === "heading" && pattern.test(b.plainText));
+    const requireHeadings = (blocks: DocumentBlock[], checks: [RegExp, string][]) => {
+      for (const [pattern, label] of checks) if (!has(blocks, pattern)) reasons.push("Bagian wajib belum ditemukan: " + label + ".");
+    };
+    const perGroup = (pattern: RegExp, expected: number, label: string, inspect: (blocks: DocumentBlock[], index: number) => void) => {
+      const sections = groups(pattern);
+      exact(sections.length, expected, label);
+      sections.forEach(inspect);
+    };
+    switch (productType) {
+      case "ebook": exact(groups(/^(?:bab|chapter)\s+\d+\b/i).length, config.chapters, "Jumlah bab"); break;
+      case "checklist":
+        perGroup(/^(?:kategori|category)\s+\d+\b/i, config.checklistCategories, "Jumlah kategori", (blocks,i) =>
+          exact(collectListItems(blocks).filter(x => typeof x.checked === "boolean").length, config.itemsPerCategory, "Butir kategori " + (i+1)));
+        requireHeadings(model.blocks, [[/rekap|summary|recap/i,"Rekap pemeriksaan"], ...(config.includeFollowUp ? [[/tindak lanjut|follow.up/i,"Tindak lanjut"]] as [RegExp,string][] : [])]);
+        break;
+      case "workbook":
+        perGroup(/^(?:latihan|exercise)\s+\d+\b/i, config.workbookExercises, "Jumlah latihan", (blocks,i) => {
+          requireHeadings(blocks, [[/instruksi|instruction/i,"Instruksi latihan "+(i+1)],[/contoh|example/i,"Contoh latihan "+(i+1)]]);
+          const answer = blocks.findIndex(b => b.type === "heading" && /ruang jawaban|answer space/i.test(b.plainText));
+          const body = answer < 0 ? [] : blocks.slice(answer+1);
+          if (!body.some(b => b.type === "answer_space" || (b.type === "table" && b.rows.some(row => row.some(c => !inlinesToPlainText(c).trim())))))
+            reasons.push("Ruang jawaban nyata belum ditemukan pada latihan "+(i+1)+".");
+        });
+        requireHeadings(model.blocks, [[/refleksi|reflection/i,"Refleksi"]]);
+        break;
+      case "template-pack":
+        perGroup(/^(?:template)\s+\d+\b/i, config.templateCount, "Jumlah template", (blocks,i) => {
+          const blank = blocks.findIndex(b => b.type === "heading" && /kosong|blank/i.test(b.plainText));
+          const sample = blocks.findIndex(b => b.type === "heading" && /contoh|example/i.test(b.plainText));
+          if (blank < 0 || sample <= blank || !blocks.slice(blank+1,sample).some(b => b.type === "table" && b.rows.some(row => row.some(c => !inlinesToPlainText(c).trim()))) || !blocks.slice(sample+1).some(b => b.type === "table" && b.rows.some(row => row.filter(c=>inlinesToPlainText(c).trim()).length>=2)))
+            reasons.push("Template "+(i+1)+" perlu tabel kosong dan contoh terisi yang terpisah.");
+        });
+        requireHeadings(model.blocks, [[/field|unit|kolom/i,"Definisi field dan unit"]]);
+        break;
+      case "sop":
+        exact(groups(/^(?:langkah|step)\s+\d+\b/i).length, config.sopSteps, "Jumlah langkah SOP");
+        requireHeadings(model.blocks, [[/versi|version/i,"Kontrol versi"],[/ruang lingkup|scope/i,"Ruang lingkup"],[/peran|role/i,"Peran"],[/prasyarat|prerequisite/i,"Prasyarat"],[/titik kontrol|checkpoint/i,"Kontrol"],[/eskalasi|escalation/i,"Eskalasi"],[/rekaman|record/i,"Rekaman kerja"]]);
+        break;
+      case "prompt-pack":
+        exact(promptBlocks.length, config.promptCount, "Jumlah blok prompt");
+        perGroup(/^prompt\s+\d+\b/i, config.promptCount, "Jumlah bagian prompt", (blocks,i) => {
+          requireHeadings(blocks, [[/variabel|variable/i,"Variabel prompt "+(i+1)],[/cara pakai|usage/i,"Cara pakai prompt "+(i+1)], ...(config.includePromptExamples ? [[/contoh|example/i,"Contoh prompt "+(i+1)]] as [RegExp,string][] : [])]);
+          if (!blocks.some(b=>b.type==="code" && b.value.trim())) reasons.push("Blok prompt "+(i+1)+" kosong atau hilang.");
+        });
+        requireHeadings(model.blocks, [[/batasan|limitation/i,"Batasan penggunaan"]]);
+        break;
+      case "mini-course":
+        perGroup(/^(?:modul|module)\s+\d+\b/i, config.modules, "Jumlah modul", (blocks,i) =>
+          requireHeadings(blocks, [[/tujuan|objective/i,"Tujuan modul "+(i+1)],[/materi|lesson|content/i,"Materi modul "+(i+1)],[/aktivitas|activity|praktik/i,"Aktivitas modul "+(i+1)]]));
+        requireHeadings(model.blocks, [[/evaluasi|assessment|evaluation/i,"Evaluasi"],[/rangkuman|summary/i,"Rangkuman"]]);
+        break;
+      case "lead-magnet":
+        requireHeadings(model.blocks, [[/masalah|problem/i,"Masalah"],[/solusi|solution/i,"Solusi"],[/langkah|step/i,"Langkah praktis"],[/contoh|example|alat bantu|tool/i,"Contoh atau alat bantu"]]);
+        break;
+    }
+  }
   const label = PRODUCT_PROFILES[productType]?.label || productType;
   return {
     passed: reasons.length === 0,
@@ -280,14 +358,14 @@ function evaluateOutputFormats(
     switch (format) {
       case "PDF": {
         const contentValid = hasValidContent;
-        const fileGenerated = contentValid;
-        const available = contentValid;
+        const fileGenerated = false;
+        const available = false;
         return {
           format,
           contentValid,
           fileGenerated,
           available,
-          detail: available
+          detail: contentValid
             ? "Prasyarat konten PDF terpenuhi dan file siap dirender."
             : "Format PDF belum tersedia karena konten masih kosong.",
         };
@@ -295,14 +373,14 @@ function evaluateOutputFormats(
       case "TXT": {
         const validPrompts = model.promptBlocks.filter(p => p.content.trim().length > 0);
         const contentValid = validPrompts.length >= 1;
-        const fileGenerated = contentValid;
-        const available = contentValid;
+        const fileGenerated = false;
+        const available = false;
         return {
           format,
           contentValid,
           fileGenerated,
           available,
-          detail: available
+          detail: contentValid
             ? `Prasyarat TXT terpenuhi (${validPrompts.length} blok prompt siap diekspor).`
             : "Format TXT belum tersedia karena tidak ditemukan blok prompt siap salin (```text ... ```).",
         };
@@ -310,28 +388,28 @@ function evaluateOutputFormats(
       case "XLSX": {
         const validTables = model.tableBlocks.filter(t => t.headers.filter(Boolean).length >= 2);
         const contentValid = validTables.length >= 1;
-        const fileGenerated = contentValid;
-        const available = contentValid;
+        const fileGenerated = false;
+        const available = false;
         return {
           format,
           contentValid,
           fileGenerated,
           available,
-          detail: available
+          detail: contentValid
             ? `Prasyarat XLSX terpenuhi (${validTables.length} tabel template siap diekspor).`
             : "Format XLSX belum tersedia karena belum ada tabel template Markdown berkolom jelas.",
         };
       }
       case "DOCX": {
         const contentValid = model.blocks.length >= 2 && model.tableBlocks.length >= 1;
-        const fileGenerated = contentValid;
-        const available = contentValid;
+        const fileGenerated = false;
+        const available = false;
         return {
           format,
           contentValid,
           fileGenerated,
           available,
-          detail: available
+          detail: contentValid
             ? "Prasyarat DOCX terpenuhi dan dokumen siap diekspor."
             : "Format DOCX belum tersedia karena struktur bagian dan tabel template belum lengkap.",
         };
@@ -493,7 +571,7 @@ export function evaluateItemQuality(options: {
   } else if (!model || visibleWords < 3) {
     structureDetail = `Struktur ${PRODUCT_PROFILES[inspectionType].label} belum dapat diperiksa karena konten masih kosong.`;
   } else {
-    const struct = evaluateStructureForType(inspectionType, model, visibleWords);
+    const struct = evaluateStructureForType(inspectionType, model, visibleWords, inspectableProduct?.productionConfig);
     structurePassed = struct.passed;
     structureDetail = struct.detail;
   }
@@ -511,12 +589,12 @@ export function evaluateItemQuality(options: {
         }));
 
   const formatsPassed =
-    outputFormats.length > 0 && outputFormats.every(entry => entry.available);
+    outputFormats.length > 0 && outputFormats.every(entry => entry.contentValid);
   const missingFormatDetails = outputFormats
-    .filter(entry => !entry.available)
+    .filter(entry => !entry.contentValid)
     .map(entry => entry.detail);
   const formatsDetail = formatsPassed
-    ? `Seluruh format output yang dijanjikan tersedia (${outputFormats.map(f => f.format).join(", ")}).`
+    ? `Prasyarat konten format output terpenuhi; artefak diperiksa saat konfirmasi (${outputFormats.map(f => f.format).join(", ")}).`
     : missingFormatDetails.join(" ") || "Format output yang dijanjikan belum tersedia.";
 
   const checks: QualityCheckResult[] = [

@@ -155,7 +155,7 @@ const VALID_SAMPLES = {
     '## Bab 1: Fondasi Sistem',
     'Pembahasan mendalam tentang penyusunan SOP langkah demi langkah, pembagian peran operasional secara jelas, dan teknik pendelegasian tugas harian.',
     '## Bab 2: Evaluasi Berkala',
-    'Cara meninjau metrik kinerja mingguan secara objektif.',
+    'Cara meninjau metrik kinerja mingguan secara objektif. Catat pekerjaan yang selesai, hambatan yang dialami dan rencana perbaikan. Diskusikan bersama tim agar setiap orang memahami tanggung jawab dan langkah berikutnya.',
   ].join('\n'),
   'template-pack': [
     '# Template Jadwal Shift',
@@ -220,7 +220,8 @@ test('1. Valid content but not yet exported distinguishes content prerequisite f
   const xlsxFormat = assessment.outputFormats.find(f => f.format === 'XLSX');
   assert.ok(xlsxFormat);
   assert.equal(xlsxFormat.contentValid, true);
-  assert.equal(xlsxFormat.fileGenerated, true);
+  assert.equal(xlsxFormat.fileGenerated, false);
+  assert.equal(xlsxFormat.available, false);
 });
 
 test('2. Export failure handling throws specific error without corrupting draft', async () => {
@@ -322,7 +323,11 @@ test('5. Missing old file or changed content triggers needs_review status', asyn
     },
   ];
 
-  const ready = await confirmResult(project, started, products, planItem);
+  const ebook = products.find(p=>p.id===started.reservedProductId);
+  const { runContentQC } = require('../src/lib/contentQuality.ts');
+  const { editorialQCKey } = require('../src/lib/editorialQuality.ts');
+  const qc = await runContentQC(ebook,project.brandIntelligence,planItem);
+  const ready = await confirmResult(project, started, products, planItem, await editorialQCKey(ebook,project.brandIntelligence), {key:qc.key,accuracy:true,alignment:true,usefulness:true,evidenceNote:'Fixture synthetic; no external factual claims.'});
   project = updateWorkItem(project, IDS.rev1, IDS.itemMain, () => ready);
 
   const modifiedProducts = products.map(p => p.id === started.reservedProductId ? { ...p, content: '# Diubah\nKonten tidak sesuai ebook.' } : p);
@@ -363,4 +368,25 @@ test('6. Draft remains safe and unmodified when QC confirmation fails', async ()
   const currentWork = project.productionWorkspace.revisions[IDS.rev1].items[IDS.itemMain];
   assert.equal(currentWork.status, 'in_progress');
   assert.equal(products[0].content.trim(), '');
+});
+
+test('Configured product counts prevent structurally plausible but incomplete products from passing', () => {
+  const { DEFAULT_PRODUCT_PROFILE_CONFIG } = require('../src/lib/productProfiles.ts');
+  const samples = [
+    ['checklist', '# Audit\n## Kategori 1: A\n- [ ] Satu\n- [ ] Dua\n## Kategori 2: B\n- [ ] Tiga\n- [ ] Empat\n## Rekap Pemeriksaan\nRingkasan hasil.', {checklistCategories:2,itemsPerCategory:3,includeFollowUp:false}],
+    ['prompt-pack', '# Prompt\n## Tujuan\nCara pakai prompt ini.\n## Prompt 1: A\n### Variabel Input\nGunakan [TOPIK].\n### Prompt Siap Salin\n' + '```text\nTuliskan [TOPIK] dengan jelas.\n```' + '\n### Cara Pakai Singkat\nSalin prompt.\n## Batasan Penggunaan\nPeriksa hasil.', {promptCount:2,includePromptExamples:false}],
+    ['ebook', VALID_SAMPLES.ebook, {chapters:6}],
+    ['template-pack', VALID_SAMPLES['template-pack'], {templateCount:3}],
+  ];
+  for (const [type,content,config] of samples) {
+    const product={id:'p',projectId:'project',title:'Test',type,content,productionConfig:{...DEFAULT_PRODUCT_PROFILE_CONFIG,...config}};
+    const work={fulfillment:'produce_apf',productType:type,reservedProductId:'p',status:'in_progress'};
+    const result=evaluateItemQuality({projectId:'project',work,products:[product]});
+    assert.equal(result.readyAllowed,false,type);
+    assert.ok(result.failureReasons.join(' ').includes('yang dikonfigurasi'),type);
+  }
+  const type='checklist';
+  const product={id:'p',projectId:'project',title:'Test',type,content:samples[0][1],productionConfig:{...DEFAULT_PRODUCT_PROFILE_CONFIG,checklistCategories:2,itemsPerCategory:2,includeFollowUp:false}};
+  const work={fulfillment:'produce_apf',productType:type,reservedProductId:'p',status:'in_progress'};
+  assert.equal(evaluateItemQuality({projectId:'project',work,products:[product]}).readyAllowed,true);
 });

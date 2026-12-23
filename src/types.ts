@@ -80,6 +80,8 @@ export interface Product {
   marketingKit: string | null;
   illustrations: string[];
   editorialIllustrations?: EditorialIllustration[];
+  /** Immutable generation requirements; absent on legacy/imported products. */
+  productionConfig?: import("./lib/productProfiles").ProductProfileConfig;
 }
 
 export interface ProductFamily {

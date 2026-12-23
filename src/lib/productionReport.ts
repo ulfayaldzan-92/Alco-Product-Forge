@@ -1,3 +1,4 @@
+import { isArtifactQCCurrent } from "./productionArtifactQC";
 import { isContentReportCurrent } from './contentQuality';
 import { isEditorialReportCurrent } from './editorialQuality';
 import { productForItem, resultFingerprint, type WorkRevision } from "./productionWorkspace";
@@ -70,7 +71,7 @@ export async function prepareReport(project: Project, products: Product[], packa
       allWorkItems: revision.items,
     });
     const product = productForItem(project.id, work, products);
-    if (!assessment.readyAllowed || (work.fulfillment !== "external" && !product) || await resultFingerprint(work, product) !== work.resultFingerprint || (product?.type === "ebook" && (!await isEditorialReportCurrent(work.editorialQC,product,project.brandIntelligence) || !await isContentReportCurrent(work.contentQC,product,project.brandIntelligence,planItem)))) {
+    if ((product && product.type !== "ebook" && !await isArtifactQCCurrent(work.artifactQC, product, project.brandIntelligence, planItem)) || !assessment.readyAllowed || (work.fulfillment !== "external" && !product) || await resultFingerprint(work, product) !== work.resultFingerprint || (product?.type === "ebook" && (!await isEditorialReportCurrent(work.editorialQC,product,project.brandIntelligence) || !await isContentReportCurrent(work.contentQC,product,project.brandIntelligence,planItem)))) {
       return { ...base, status: "needs_review" };
     }
     if (!product) return { ...base, resultRevisionId: work.resultRevisionId, externalNote: work.externalNote };

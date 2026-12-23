@@ -163,7 +163,7 @@ export function getPackageReadiness(
     const hasEvidence = work
       ? work.fulfillment === "external"
         ? Boolean(work.externalNote?.trim())
-        : Boolean(productForItem(projectId, work, products))
+        : Boolean(productForItem(projectId, work, products)) && (work.productType === "ebook" || work.artifactQC?.version === 1)
       : false;
     const qualityPassed = work
       ? evaluateItemQuality({

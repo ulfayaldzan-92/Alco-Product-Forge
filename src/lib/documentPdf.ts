@@ -2431,6 +2431,15 @@ export async function generateProductPdf({
     });
   }
 
+  // Non-ebook documents have no TOC or navigation links. Auto-table may create
+  // a trailing header-only page; remove pages without actual body operators.
+  if (!premium) {
+    for (let page = pdf.getNumberOfPages(); page > 1; page--) {
+      const stream = pageStreams[page];
+      const body = stream.slice(headerEnds.get(stream) ?? 0).join("\n");
+      if (!/(?:\bTj|\bTJ|\bDo|(?:^|\n)(?:S|s|f|f\*|B|B\*)\s*(?:\n|$))/.test(body)) pdf.deletePage(page);
+    }
+  }
   // 3. Final pass: Add page numbers & optional user watermark across all non-cover pages
   const totalPages = pdf.getNumberOfPages();
   // Inspect actual pre-footer page operators, excluding running headers. TOC movement preserves stream identity.

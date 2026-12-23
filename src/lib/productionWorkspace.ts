@@ -1,3 +1,4 @@
+import { runArtifactQC, type ArtifactQCReport } from "./productionArtifactQC";
 import { runContentQC, approveContentReport, type ContentApproval, type ContentQCReport } from './contentQuality';
 import { runEditorialQC, approveEditorialReport, editorialQCKey, type EditorialQCReport } from './editorialQuality';
 import { readOfferHandoff } from "./offerHandoff";
@@ -11,7 +12,7 @@ import type { SavedReport } from "./productionReport";
 export type CommitProduction = (prepare: (snapshot: ForgeBackup) => ForgeBackup | Promise<ForgeBackup>) => Promise<ForgeBackup>;
 export type Decision = { fulfillment: Fulfillment; productType?: ProductionType; productId?: string; externalNote?: string };
 export type WorkItem = Decision & {
-  status: ItemStatus; reservedProductId?: string; resultRevisionId?: string; resultFingerprint?: string; editorialQC?: EditorialQCReport; contentQC?: ContentQCReport;
+  status: ItemStatus; reservedProductId?: string; resultRevisionId?: string; resultFingerprint?: string; editorialQC?: EditorialQCReport; contentQC?: ContentQCReport; artifactQC?: ArtifactQCReport;
 };
 export type WorkRevision = {
   envelope: Envelope<Plan>; checksum: string; items: Record<string, WorkItem>;
@@ -157,7 +158,7 @@ export function startProduction(item: WorkItem) {
 export function startReplacement(item: WorkItem) {
   invariant(item.fulfillment === "produce_apf" && item.status === "needs_review" && item.reservedProductId,
     "Produksi pengganti hanya tersedia untuk hasil APF yang perlu direview.");
-  const { productId, reservedProductId, resultRevisionId, resultFingerprint, editorialQC, contentQC, ...decision } = item;
+  const { productId, reservedProductId, resultRevisionId, resultFingerprint, editorialQC, contentQC, artifactQC, ...decision } = item;
   return startProduction(decision);
 }
 
@@ -170,6 +171,7 @@ export function resultFingerprint(item: WorkItem, product?: Product) {
   return fingerprint(product ? {
     id: product.id, type: product.type, title: product.title, content: product.content, marketingKit: product.marketingKit,
     coverImage: product.coverImage, audioUrl: product.audioUrl, videoUrl: product.videoUrl, illustrations: product.illustrations,
+    ...(product.productionConfig ? { productionConfig: product.productionConfig } : {}),
     ...(product.editorialIllustrations?.length ? { editorialIllustrations: product.editorialIllustrations } : {}),
   } : { note: item.externalNote });
 }
@@ -211,7 +213,8 @@ export async function confirmResult(
   const contentQC = product?.type === "ebook" ? approveContentReport(await runContentQC(product,project.brandIntelligence,resolvedMeta),contentApproval) : undefined;
   if (product?.type === 'ebook') invariant(reviewKey && reviewKey===await editorialQCKey(product,project.brandIntelligence),'Jalankan Editorial QC dan konfirmasi kedua PDF terbaru terlebih dahulu.');
   const editorialQC = product?.type === "ebook" ? approveEditorialReport((await runEditorialQC(product,project.brandIntelligence)).report,reviewKey) : undefined;
+  const artifactQC = product && product.type !== "ebook" ? await runArtifactQC(product, project.brandIntelligence, resolvedMeta) : undefined;
   const hash = await resultFingerprint(item, product);
-  return { ...item, editorialQC, contentQC, status: "ready" as const, ...(product ? { productId: product.id } : {}),
+  return { ...item, editorialQC, contentQC, artifactQC, status: "ready" as const, ...(product ? { productId: product.id } : {}),
     resultFingerprint: hash, resultRevisionId: item.resultFingerprint === hash && item.resultRevisionId && (product?.type !== 'ebook' || item.editorialQC?.key === editorialQC?.key && item.contentQC?.key === contentQC?.key) ? item.resultRevisionId : crypto.randomUUID() };
 }
