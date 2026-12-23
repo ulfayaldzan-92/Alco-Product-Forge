@@ -388,6 +388,12 @@ function tryParagraphAsSpecialBlocks(paragraph: Paragraph): DocumentBlock[] | nu
     ];
   }
 
+  // A labeled writing field can continue on consecutive empty writing lines.
+  // Only consume a paragraph when every remaining line is an explicit blank marker.
+  if (lines.length > 1 && LABELED_FIELD_RE.test(lines[0]) && lines.slice(1).every((line) => PURE_BLANK_LINE_RE.test(line))) {
+    const match = lines[0].match(LABELED_FIELD_RE)!;
+    return [{ type: 'answer_space', label: match[1].trim(), lines: lines.length, style: 'lines' }];
+  }
   // If every line is `Label: ........` and there is no rich inline formatting other than breaks/text
   const hasOnlyTextOrBreaks = inlines.every((n) => n.type === 'text' || n.type === 'break');
   if (hasOnlyTextOrBreaks && lines.length > 0 && lines.every((line) => LABELED_FIELD_RE.test(line))) {

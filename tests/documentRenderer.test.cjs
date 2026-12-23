@@ -1475,3 +1475,53 @@ test('Semantic Visual V1 TOC keeps ordinary multi-line entries on the same page'
  assert.ok(toc.length>1);
  for(let i=0;i<titles.length;i++)assert.ok(toc.some(p=>p.includes('MulaiUnik'+i+' ')&&p.includes('AkhirUnik'+i+' ')),'split TOC '+i);
 });
+
+
+test('Universal Visual V1 renders the seven specialized formats in A4 and HP without losing source content', async () => {
+  const fixtures = {
+    workbook: ['Latihan Refleksi Harian','## Latihan 1: Mulai dari tujuan','### Instruksi','Tuliskan satu tujuan dan alasan Anda memilihnya.','### Contoh Pengerjaan','Contoh: membaca selama lima menit setiap pagi.','### Ruang Jawaban','Tujuan: ........................','........................','........................','## Refleksi','Apa yang akan Anda lakukan besok?'],
+    checklist: ['Audit Ruang Kerja','## Kategori 1: Persiapan','- [ ] Alat tulis tersedia','- [ ] Area kerja bersih','- [x] Jadwal tersedia','## Rekap Pemeriksaan','| Kategori | Hasil | Catatan |','| --- | --- | --- |','| Persiapan | | |'],
+    sop: ['SOP Pemeriksaan Dokumen','## Informasi Dokumen','| Kode | Versi | Pemilik |','| --- | --- | --- |','| SOP-01 | 1.0 | Admin |','## Prosedur Kerja','### Langkah 1: Penerimaan','1. Catat tanggal dokumen.','2. Cocokkan informasi utama.','## Jalur Eskalasi','> Hubungi penanggung jawab apabila data tidak lengkap.'],
+    'prompt-pack': ['Prompt Untuk Rencana Kerja','## Prompt 1: Rencana Mingguan','### Tujuan dan Variabel Input','Isi variabel [TOPIK] dengan konteks Anda.','### Prompt Siap Salin','FENCEtext','Buat rencana mingguan sesuai [TOPIK].','Sertakan tiga langkah yang dapat diukur.','FENCE','### Cara Pakai','Salin dan ganti variabel sesuai kebutuhan.'],
+    'template-pack': ['Jurnal Rencana Mingguan','## Template Kosong','| Hari | Fokus | Catatan |','| --- | --- | --- |','| Senin | | |','| Selasa | | |','| Rabu | | |','## Contoh Terisi','| Hari | Fokus | Catatan |','| --- | --- | --- |','| Senin | Membaca | Selesai |'],
+    'mini-course': ['Kursus Mini Rencana Kerja','## Tujuan Belajar','Pahami cara menyusun tujuan yang terukur.','## Modul 1: Menentukan Prioritas','### Aktivitas Praktis','Buat tiga prioritas untuk minggu ini.','## Modul 2: Evaluasi','Tinjau kemajuan Anda pada akhir pekan.'],
+    'lead-magnet': ['Panduan Cepat Menata Hari','## Masalah Spesifik','Daftar tugas yang terlalu panjang membuat fokus mudah terpecah.','## Solusi Ringkas','Pilih satu prioritas sebelum membuka daftar tugas.','## Langkah Praktis','1. Tulis tugas yang ingin selesai.','2. Pilih satu prioritas.','3. Tentukan waktu untuk mengerjakannya.'],
+  };
+  for (const [type, lines] of Object.entries(fixtures)) {
+    const title=lines[0];
+    const content=['# '+title, '', 'BODYSENTINEL', '', ...lines.slice(1)].join('\n').replaceAll('FENCE',String.fromCharCode(96).repeat(3))
+      .replace(/\n(#{2,3} )/g,'\n\n$1').replace(/\n(\|[^\n]+\|)\n(#{2,3} )/g,'\n$1\n\n$2');
+    const product=Object.freeze(makeProduct({type,title,content}));
+    for (const format of ['a4','mobile']) {
+      const output=await generateProductPdf({product,brandName:'Studio Rencana',format});
+      const pages=extractFixturePdfPages(output.bytes);
+      assert.equal(pages.length,output.pageCount);
+      assert.ok(output.editorialDiagnostics.pages.every(p=>p.hasBody),type+' '+format+' blank page');
+      assert.equal((pages.join(' ').match(/BODYSENTINEL/g)||[]).length,1,type+' '+format);
+      assert.ok(pages.join(' ').includes(title.split(' ')[0]),type+' '+format+' title');
+      assert.equal(product.content,content);
+      if(type==='mini-course') assert.ok(output.tocEntriesCount>=2,format+' course TOC');
+      if(type==='prompt-pack') assert.match(pages.join(' '),/\[TOPIK\]/);
+      if (process.env.APF_VISUAL_SAMPLE_DIR) require('node:fs').writeFileSync(resolve(process.env.APF_VISUAL_SAMPLE_DIR,type+'-'+format+'.pdf'),output.bytes);
+    }
+  }
+});
+
+test('Universal Visual V1 converts consecutive labeled worksheet lines without swallowing prose', () => {
+  const model = parseDocument('Tujuan: ........................\n........................\n........................\n\nKalimat berikut tetap utuh.', { productType: 'workbook' });
+  assert.deepEqual(model.blocks[0], { type:'answer_space', label:'Tujuan', lines:3, style:'lines' });
+  assert.equal(model.blocks[1].type, 'paragraph');
+});
+test('Universal Visual V1 preserves every table record across multiple A4 and mobile pages', async () => {
+  const records=Array.from({length:48},(_,i)=>'ROW'+String(i+1).padStart(3,'0')+'END');
+  const content=['# Tracker panjang','','## Data audit','','| Nomor | Aktivitas | Catatan |','| --- | --- | --- |',...records.map((id,i)=>'| '+id+' | Tugas '+(i+1)+' | Catatan untuk pemeriksaan |')].join('\n');
+  for(const format of ['a4','mobile']){
+    const product=makeProduct({type:'template-pack',title:'Tracker panjang',content});
+    const output=await generateProductPdf({product,brandName:'Studio Rencana',format});
+    const pages=extractFixturePdfPages(output.bytes);
+    assert.ok(pages.length>1,format);
+    assert.ok(output.editorialDiagnostics.pages.every(p=>p.hasBody),format);
+    const full=pages.join(' ');
+    for(const id of records)assert.equal((full.match(new RegExp(id,'g'))||[]).length,1,format+' '+id);
+  }
+});

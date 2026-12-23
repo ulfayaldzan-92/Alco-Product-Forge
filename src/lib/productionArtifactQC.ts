@@ -6,7 +6,7 @@ import { getPromisedOutputFormats, type PromisedOutputFormat } from "./productio
 import { fingerprint } from "./productionWire";
 import ExcelJS from "exceljs";
 
-export const ARTIFACT_QC_VERSION = 1;
+export const ARTIFACT_QC_VERSION = 2;
 export type ArtifactQCReport = { version: number; key: string; formats: PromisedOutputFormat[]; checkedAt: number };
 type Scope = { title: string; description?: string };
 const keyFor = async (product: Product, brand: BrandIntelligence, scope?: Scope) =>

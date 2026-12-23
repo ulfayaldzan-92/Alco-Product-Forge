@@ -39,6 +39,7 @@ export const MOBILE_PAGE_MM: [number, number] = [108, 192];
 
 export interface ProductLayoutProfile {
   type: ProductType;
+  sectionTreatment?: "rail" | "band" | "outline" | "rule";
   label: string;
   hasDedicatedCover: boolean;
   includeCoverOnlyWhenImagePresent: boolean;
@@ -81,6 +82,7 @@ export const PRODUCT_LAYOUT_PROFILES: Record<ProductType, ProductLayoutProfile> 
   },
   workbook: {
     type: 'workbook',
+    sectionTreatment: 'rail',
     label: 'Interactive Workbook',
     hasDedicatedCover: false,
     includeCoverOnlyWhenImagePresent: true,
@@ -98,6 +100,7 @@ export const PRODUCT_LAYOUT_PROFILES: Record<ProductType, ProductLayoutProfile> 
   },
   checklist: {
     type: 'checklist',
+    sectionTreatment: 'outline',
     label: 'Audit Checklist',
     hasDedicatedCover: false,
     includeCoverOnlyWhenImagePresent: false,
@@ -115,6 +118,7 @@ export const PRODUCT_LAYOUT_PROFILES: Record<ProductType, ProductLayoutProfile> 
   },
   sop: {
     type: 'sop',
+    sectionTreatment: 'band',
     label: 'Enterprise SOP',
     hasDedicatedCover: false,
     includeCoverOnlyWhenImagePresent: false,
@@ -132,6 +136,7 @@ export const PRODUCT_LAYOUT_PROFILES: Record<ProductType, ProductLayoutProfile> 
   },
   'prompt-pack': {
     type: 'prompt-pack',
+    sectionTreatment: 'band',
     label: 'Expert Prompt Pack',
     hasDedicatedCover: false,
     includeCoverOnlyWhenImagePresent: true,
@@ -149,6 +154,7 @@ export const PRODUCT_LAYOUT_PROFILES: Record<ProductType, ProductLayoutProfile> 
   },
   'template-pack': {
     type: 'template-pack',
+    sectionTreatment: 'outline',
     label: 'Operational Templates',
     hasDedicatedCover: false,
     includeCoverOnlyWhenImagePresent: false,
@@ -166,8 +172,9 @@ export const PRODUCT_LAYOUT_PROFILES: Record<ProductType, ProductLayoutProfile> 
   },
   'mini-course': {
     type: 'mini-course',
+    sectionTreatment: 'band',
     label: 'Mini Course Outline',
-    hasDedicatedCover: false,
+    hasDedicatedCover: true,
     includeCoverOnlyWhenImagePresent: true,
     hasTableOfContents: true,
     pageBreakBeforeMajorSections: true,
@@ -183,6 +190,7 @@ export const PRODUCT_LAYOUT_PROFILES: Record<ProductType, ProductLayoutProfile> 
   },
   'lead-magnet': {
     type: 'lead-magnet',
+    sectionTreatment: 'rail',
     label: 'Lead Magnet Product',
     hasDedicatedCover: false,
     includeCoverOnlyWhenImagePresent: true,
